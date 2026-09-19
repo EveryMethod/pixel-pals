@@ -7,6 +7,9 @@ private let pettedSheet = NSImage(contentsOf: Bundle.main.url(forResource: "pett
 private let lickURL = Bundle.main.url(forResource: "lick", withExtension: "png")!
 private let lickSheet = NSImage(contentsOf: lickURL)!
 private let lickBitmap = NSBitmapImageRep(data: try! Data(contentsOf: lickURL))!
+private let nuzzleURL = Bundle.main.url(forResource: "nuzzle", withExtension: "png")!
+private let nuzzleSheet = NSImage(contentsOf: nuzzleURL)!
+private let nuzzleBitmap = NSBitmapImageRep(data: try! Data(contentsOf: nuzzleURL))!
 private let pettedBitmap = NSBitmapImageRep(data: try! Data(contentsOf: Bundle.main.url(forResource: "petted", withExtension: "png")!))!
 private let idleX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
 private let idleY: [CGFloat] = [0, 256, 512, 768, 1024]
@@ -143,6 +146,7 @@ private final class PetView: NSView {
     var onPet: (() -> Void)?
     var frameIndex = 0 { didSet { needsDisplay = true } }
     var reactionIndex: Int? { didSet { needsDisplay = true } }
+    var nuzzleIndex: Int? { didSet { needsDisplay = true } }
     var lickIndex: Int? { didSet { needsDisplay = true } }
     var bounceUntil = Date.distantPast
     private var pressStarted: Date?
@@ -151,6 +155,7 @@ private final class PetView: NSView {
 
     private var sprite: (image: NSImage, bitmap: NSBitmapImageRep, index: Int, columns: Int) {
         if let index = reactionIndex { return (pettedSheet, pettedBitmap, index, 4) }
+        if let index = nuzzleIndex { return (nuzzleSheet, nuzzleBitmap, index, 4) }
         if let index = lickIndex { return (lickSheet, lickBitmap, index, 6) }
         return (sheet, idleBitmap, frameIndex, 6)
     }
@@ -234,6 +239,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var visibilityItem: NSMenuItem!
     private var idlePlaying = true
     private var nextActionIsLick = true
+    private var nextNuzzleAt = Date().addingTimeInterval(180)
     private var nextIdleAt = Date.distantFuture
     private var timer: Timer?
     private var feedbackGeneration = 0
@@ -272,11 +278,15 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.pet.bounceUntil = .distantPast
             self.pet.lickIndex = nil
+            self.pet.nuzzleIndex = nil
             self.idlePlaying = false
             self.pet.reactionIndex = 0
             let update = self.relationship.recordPetting()
             self.refreshRelationshipMenu(update.snapshot)
             self.showRelationshipFeedback(update)
+            if update.didAdvanceStage && update.snapshot.stage == .familiar {
+                self.nextNuzzleAt = Date()
+            }
         }
         placeAtScreenEdge()
         panel.orderFrontRegardless()
@@ -303,44 +313,67 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshRelationshipMenu(relationship.snapshot())
 
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 6, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            if let index = self.pet.reactionIndex {
-                if index < 7 {
-                    self.pet.reactionIndex = index + 1
-                } else {
-                    self.pet.reactionIndex = nil
-                    self.pet.frameIndex = 0
-                    self.idlePlaying = false
-                    self.nextIdleAt = nextIdleTime(after: Date())
-                }
-            } else if let index = self.pet.lickIndex {
-                if index < frameCount - 1 {
-                    self.pet.lickIndex = index + 1
-                } else {
-                    self.pet.lickIndex = nil
-                    self.pet.frameIndex = 0
-                    self.nextIdleAt = nextIdleTime(after: Date())
-                }
-            } else if self.idlePlaying {
-                if self.pet.frameIndex < frameCount - 1 {
-                    self.pet.frameIndex += 1
-                } else {
-                    self.pet.frameIndex = 0
-                    self.idlePlaying = false
-                    self.nextIdleAt = nextIdleTime(after: Date())
-                }
-            } else if Date() >= self.nextIdleAt {
-                if self.nextActionIsLick {
-                    self.pet.lickIndex = 0
-                } else {
-                    self.idlePlaying = true
-                    self.pet.frameIndex = 0
-                }
-                self.nextActionIsLick.toggle()
-            }
-            self.pet.checkLongPress()
+            self?.tick()
         }
         RunLoop.main.add(timer!, forMode: .common)
+    }
+
+    private func startNuzzle() {
+        pet.reactionIndex = nil
+        pet.lickIndex = nil
+        pet.bounceUntil = .distantPast
+        idlePlaying = false
+        pet.nuzzleIndex = 0
+        nextNuzzleAt = Date().addingTimeInterval(.random(in: 180...300))
+    }
+
+    private func tick() {
+        guard panel.isVisible else { return }
+        if let index = self.pet.nuzzleIndex {
+            if index < 15 {
+                self.pet.nuzzleIndex = index + 1
+            } else {
+                self.pet.nuzzleIndex = nil
+                self.pet.frameIndex = 0
+                self.nextIdleAt = nextIdleTime(after: Date())
+            }
+        } else if let index = self.pet.reactionIndex {
+            if index < 7 {
+                self.pet.reactionIndex = index + 1
+            } else {
+                self.pet.reactionIndex = nil
+                self.pet.frameIndex = 0
+                self.idlePlaying = false
+                self.nextIdleAt = nextIdleTime(after: Date())
+            }
+        } else if let index = self.pet.lickIndex {
+            if index < frameCount - 1 {
+                self.pet.lickIndex = index + 1
+            } else {
+                self.pet.lickIndex = nil
+                self.pet.frameIndex = 0
+                self.nextIdleAt = nextIdleTime(after: Date())
+            }
+        } else if self.idlePlaying {
+            if self.pet.frameIndex < frameCount - 1 {
+                self.pet.frameIndex += 1
+            } else {
+                self.pet.frameIndex = 0
+                self.idlePlaying = false
+                self.nextIdleAt = nextIdleTime(after: Date())
+            }
+        } else if Date() >= self.nextIdleAt {
+            if Date() >= nextNuzzleAt && relationship.snapshot().stage != .initial {
+                startNuzzle()
+            } else if self.nextActionIsLick {
+                self.pet.lickIndex = 0
+            } else {
+                self.idlePlaying = true
+                self.pet.frameIndex = 0
+            }
+            self.nextActionIsLick.toggle()
+        }
+        self.pet.checkLongPress()
     }
 
     private func placeAtScreenEdge() {
@@ -398,6 +431,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel.orderOut(nil)
             visibilityItem.title = "Show Pet"
         } else {
+            nextNuzzleAt = Date().addingTimeInterval(180)
             placeAtScreenEdge()
             panel.orderFrontRegardless()
             visibilityItem.title = "Hide Pet"
