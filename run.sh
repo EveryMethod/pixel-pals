@@ -1,0 +1,16 @@
+#!/bin/zsh
+set -e
+cd "${0:A:h}"
+
+sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk
+[[ -d $sdk ]] || sdk=$(xcrun --show-sdk-path)
+app=.build/PixelPals.app
+mkdir -p "$app/Contents/MacOS"
+swiftc -sdk "$sdk" -module-cache-path .build/module-cache Pet.swift -framework AppKit -o "$app/Contents/MacOS/PixelPals"
+cp Info.plist "$app/Contents/Info.plist"
+mkdir -p "$app/Contents/Resources"
+cp assets/idle.png "$app/Contents/Resources/idle.png"
+cp assets/petted.png "$app/Contents/Resources/petted.png"
+cp assets/lick.png "$app/Contents/Resources/lick.png"
+cp assets/nuzzle.png "$app/Contents/Resources/nuzzle.png"
+open "$app"
