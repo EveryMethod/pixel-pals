@@ -7,6 +7,7 @@ private let pettedSheet = NSImage(contentsOf: Bundle.main.url(forResource: "pett
 private let lickURL = Bundle.main.url(forResource: "lick", withExtension: "png")!
 private let lickSheet = NSImage(contentsOf: lickURL)!
 private let lickBitmap = NSBitmapImageRep(data: try! Data(contentsOf: lickURL))!
+private let pettedBitmap = NSBitmapImageRep(data: try! Data(contentsOf: Bundle.main.url(forResource: "petted", withExtension: "png")!))!
 private let idleX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
 private let idleY: [CGFloat] = [0, 256, 512, 768, 1024]
 private let lickX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
@@ -148,35 +149,29 @@ private final class PetView: NSView {
     private var previousPoint = NSPoint.zero
     private var distance: CGFloat = 0
 
+    private var sprite: (image: NSImage, bitmap: NSBitmapImageRep, index: Int, columns: Int) {
+        if let index = reactionIndex { return (pettedSheet, pettedBitmap, index, 4) }
+        if let index = lickIndex { return (lickSheet, lickBitmap, index, 6) }
+        return (sheet, idleBitmap, frameIndex, 6)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        let reacting = reactionIndex != nil
-        let currentSheet = reacting ? pettedSheet : (lickIndex != nil ? lickSheet : sheet)
-        let index = reactionIndex ?? lickIndex ?? frameIndex
-        let columns = reacting ? 4 : 6
-        let column = index % columns
-        let row = index / columns
-        let xCuts = reacting ? pettedX : (lickIndex != nil ? lickX : idleX)
-        let yCuts = reacting ? pettedY : (lickIndex != nil ? lickY : idleY)
-        let source = NSRect(
-            x: xCuts[column], y: currentSheet.size.height - yCuts[row + 1],
-            width: xCuts[column + 1] - xCuts[column], height: yCuts[row + 1] - yCuts[row]
-        )
+        let current = sprite
+        let source = NSRect(x: current.index % current.columns * 256,
+                            y: Int(current.image.size.height) - (current.index / current.columns + 1) * 256,
+                            width: 256, height: 256)
         NSGraphicsContext.current?.imageInterpolation = .high
-        currentSheet.draw(in: bounds.offsetBy(dx: 0, dy: Date() < bounceUntil ? 6 : 0),
-                          from: source, operation: .sourceOver, fraction: 1)
+        current.image.draw(in: bounds.offsetBy(dx: 0, dy: Date() < bounceUntil ? 6 : 0),
+                           from: source, operation: .sourceOver, fraction: 1)
     }
 
     func isOnCat(_ point: NSPoint) -> Bool {
+        let point = NSPoint(x: point.x, y: point.y - (Date() < bounceUntil ? 6 : 0))
         guard bounds.contains(point) else { return false }
-        let index = lickIndex ?? frameIndex
-        let column = index % 6
-        let row = index / 6
-        let xCuts = lickIndex == nil ? idleX : lickX
-        let yCuts = lickIndex == nil ? idleY : lickY
-        let x = Int(xCuts[column] + point.x / bounds.width * (xCuts[column + 1] - xCuts[column]))
-        let y = Int(yCuts[row + 1] - 1 - point.y / bounds.height * (yCuts[row + 1] - yCuts[row] - 1))
-        let bitmap = lickIndex == nil ? idleBitmap : lickBitmap
-        return (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.15
+        let current = sprite
+        let x = current.index % current.columns * 256 + min(255, Int(point.x / bounds.width * 256))
+        let y = current.index / current.columns * 256 + min(255, Int((1 - point.y / bounds.height) * 256))
+        return (current.bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.15
     }
 
     override func mouseDown(with event: NSEvent) {
