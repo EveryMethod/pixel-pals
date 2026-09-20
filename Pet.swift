@@ -18,12 +18,16 @@ private let nuzzleSheet = NSImage(contentsOf: nuzzleURL)!
 private let nuzzleBitmap = NSBitmapImageRep(data: try! Data(contentsOf: nuzzleURL))!
 private let pettedBitmap = NSBitmapImageRep(data: try! Data(contentsOf: Bundle.main.url(forResource: "petted", withExtension: "png")!))!
 private let idleX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
-private let idleY: [CGFloat] = [0, 256, 512, 768, 1024]
+private let idleY: [CGFloat] = (0...9).map { CGFloat($0 * 256) }
 private let lickX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
 private let lickY: [CGFloat] = [0, 256, 512, 768, 1024, 1280]
 private let pettedX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
 private let pettedY: [CGFloat] = [0, 256, 512, 768, 1024, 1280]
 private let lickTicks = Array(repeating: 4, count: 26)
+// Ease into and out of a glance; return a little faster without changing poses.
+private let idleGlanceTicks = [4, 2, 2, 2, 1, 1, 1, 1, 1, 2, 2, 2, 4,
+                               4, 2, 2, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3]
+private let idleTicks = idleGlanceTicks + idleGlanceTicks
 private let pettedTicks = [3, 3, 3, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 3]
 private let nuzzleTicks = [3, 1, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 1, 4, 4, 4]
 // A missing feeding resource disables only feeding, not the existing pet.
@@ -41,8 +45,66 @@ private let feedingSheet: NSImage? = {
     image?.size = NSSize(width: 1536, height: 1024)
     return image
 }()
+private let invitationBitmap: NSBitmapImageRep? = {
+    guard let url = Bundle.main.url(forResource: "invitation", withExtension: "png"),
+          let data = try? Data(contentsOf: url), let bitmap = NSBitmapImageRep(data: data),
+          bitmap.pixelsWide == 1920, bitmap.pixelsHigh == 1280,
+          bitmap.hasAlpha, (bitmap.colorAt(x: 0, y: 0)?.alphaComponent ?? 1) < 0.1 else { return nil }
+    return bitmap
+}()
+private let invitationSheet: NSImage? = {
+    guard let bitmap = invitationBitmap else { return nil }
+    let image = NSImage(size: NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+    image.addRepresentation(bitmap)
+    return image
+}()
+
+// ponytail: one interaction with two outcomes; no general animation state machine.
+private struct InvitationAction {
+    enum Phase { case preparing, inviting, satisfied, returning, finished }
+    private(set) var phase: Phase = .preparing
+    private var elapsed: TimeInterval = 0
+    private(set) var responded = false
+    var acceptsResponse: Bool { !responded && (phase == .preparing || phase == .inviting) }
+    var frame: Int {
+        switch phase {
+        case .preparing: min(7, Int(elapsed / 0.22))
+        case .inviting: [7, 8, 9, 10, 11, 10, 9, 8][Int(elapsed / 0.25) % 8]
+        case .satisfied: min(15, 12 + Int(elapsed / 0.4))
+        case .returning: max(0, 7 - Int(elapsed / 0.22))
+        case .finished: 0
+        }
+    }
+    mutating func respond() -> Bool {
+        guard acceptsResponse else { return false }
+        responded = true
+        if phase == .inviting { phase = .satisfied; elapsed = 0 }
+        return true
+    }
+    mutating func cancel() {
+        guard !responded, phase == .preparing || phase == .inviting else { return }
+        let start = phase == .preparing ? frame : 7
+        phase = .returning
+        elapsed = Double(7 - start) * 0.22
+    }
+    mutating func advance(_ seconds: TimeInterval) {
+        guard phase != .finished else { return }
+        elapsed += max(0, seconds)
+        while phase != .finished {
+            let duration: TimeInterval = phase == .inviting ? 8 : phase == .satisfied ? 1.6 : 1.76
+            guard elapsed >= duration else { break }
+            elapsed -= duration
+            switch phase {
+            case .preparing: phase = responded ? .satisfied : .inviting
+            case .inviting, .satisfied: phase = .returning
+            case .returning, .finished: phase = .finished
+            }
+        }
+    }
+}
+
 private let expectingFrames = [0, 1, 2, 3, 2, 1, 0]
-private let frameCount = 24
+private let frameCount = idleTicks.count
 private func nextIdleTime(after date: Date) -> Date {
     date.addingTimeInterval(.random(in: 10...15))
 }
@@ -80,10 +142,14 @@ private final class PetRelationship {
         var lastPromptAt: Date?
         var showedFeedingGuide = false
         var feedingPromptsEnabled = true
+        var invitationsEnabled = true
+        var showedInvitation = false
+        var lastInvitationAt: Date?
 
         enum CodingKeys: String, CodingKey {
             case version, adoptedAt, intimacyDays, lastGrowthAt, lastFedAt, lastPromptAt
             case showedFeedingGuide, feedingPromptsEnabled
+            case invitationsEnabled, showedInvitation, lastInvitationAt
         }
 
         init(version: Int, adoptedAt: Date, intimacyDays: Int, lastGrowthAt: Date?) {
@@ -106,6 +172,10 @@ private final class PetRelationship {
             if lastPromptAt?.timeIntervalSinceReferenceDate.isFinite == false { lastPromptAt = nil }
             showedFeedingGuide = (try? values.decode(Bool.self, forKey: .showedFeedingGuide)) ?? false
             feedingPromptsEnabled = (try? values.decode(Bool.self, forKey: .feedingPromptsEnabled)) ?? true
+            invitationsEnabled = (try? values.decode(Bool.self, forKey: .invitationsEnabled)) ?? true
+            showedInvitation = (try? values.decode(Bool.self, forKey: .showedInvitation)) ?? false
+            lastInvitationAt = try? values.decode(Date.self, forKey: .lastInvitationAt)
+            if lastInvitationAt?.timeIntervalSinceReferenceDate.isFinite == false { lastInvitationAt = nil }
         }
     }
 
@@ -156,6 +226,28 @@ private final class PetRelationship {
     var feedingPromptsEnabled: Bool {
         get { state.feedingPromptsEnabled }
         set { state.feedingPromptsEnabled = newValue; persist() }
+    }
+
+    var invitationsEnabled: Bool {
+        get { state.invitationsEnabled }
+        set { state.invitationsEnabled = newValue; persist() }
+    }
+
+    var canInviteToday: Bool {
+        invitationsEnabled && snapshot().stage == .trusted &&
+            (state.lastInvitationAt.map {
+                calendar.compare(now(), to: $0, toGranularity: .day) == .orderedDescending
+            } ?? true)
+    }
+
+    // nil: not eligible; true: first introduction; false: recurring invitation.
+    func beginInvitation() -> Bool? {
+        guard canInviteToday else { return nil }
+        let first = !state.showedInvitation
+        state.showedInvitation = true
+        state.lastInvitationAt = now()
+        persist()
+        return first
     }
 
     func consumeFeedingGuide() -> Bool {
@@ -247,6 +339,8 @@ private final class PetView: NSView {
     var nuzzleIndex: Int? { didSet { needsDisplay = true } }
     var lickIndex: Int? { didSet { needsDisplay = true } }
     var feedingIndex: Int? { didSet { needsDisplay = true } }
+    var acceptsInvitationResponse = false
+    var invitationIndex: Int? { didSet { needsDisplay = true } }
     var expectingIndex: Int? { didSet { needsDisplay = true } }
     var bounceUntil = Date.distantPast
     private var pressStarted: Date?
@@ -254,10 +348,13 @@ private final class PetView: NSView {
     private var distance: CGFloat = 0
 
     private var sprite: (image: NSImage, bitmap: NSBitmapImageRep, index: Int, columns: Int) {
-        if let index = expectingIndex, let image = feedingSheet, let bitmap = feedingBitmap {
-            return (image, bitmap, expectingFrames[index], 6)
+        if let index = invitationIndex, let image = invitationSheet, let bitmap = invitationBitmap {
+            return (image, bitmap, index, 6)
         }
-        if let index = feedingIndex, let image = feedingSheet, let bitmap = feedingBitmap {
+        if let index = expectingIndex.map({ expectingFrames[$0] }) ?? feedingIndex,
+           let image = feedingSheet, let bitmap = feedingBitmap {
+            // Share the neutral pose with every other action instead of redrawing the cat at the seam.
+            if index == 0 || index == 23 { return (sheet, idleBitmap, 0, 6) }
             return (image, bitmap, index, 6)
         }
         if let index = reactionIndex { return (pettedSheet, pettedBitmap, index, 6) }
@@ -268,20 +365,28 @@ private final class PetView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let current = sprite
-        let source = NSRect(x: current.index % current.columns * 256,
-                            y: Int(current.image.size.height) - (current.index / current.columns + 1) * 256,
-                            width: 256, height: 256)
+        let size = current.bitmap.pixelsWide / current.columns
+        let source = NSRect(x: current.index % current.columns * size,
+                            y: current.bitmap.pixelsHigh - (current.index / current.columns + 1) * size,
+                            width: size, height: size)
         NSGraphicsContext.current?.imageInterpolation = .high
-        current.image.draw(in: bounds.offsetBy(dx: 0, dy: Date() < bounceUntil ? 6 : 0),
+        current.image.draw(in: drawingRect.offsetBy(dx: 0, dy: Date() < bounceUntil ? 6 : 0),
                            from: source, operation: .sourceOver, fraction: 1)
+    }
+
+    private var drawingRect: NSRect {
+        // The wider canvas lets a reclined cat keep its seated scale without clipping its tail.
+        if invitationIndex != nil { return NSRect(x: (bounds.width - 180) / 2, y: -9, width: 180, height: 180) }
+        return NSRect(x: (bounds.width - 144) / 2, y: 0, width: 144, height: 144)
     }
 
     func isOnCat(_ point: NSPoint) -> Bool {
         let point = NSPoint(x: point.x, y: point.y - (Date() < bounceUntil ? 6 : 0))
-        guard bounds.contains(point) else { return false }
+        guard bounds.contains(point), drawingRect.contains(point) else { return false }
         let current = sprite
-        let x = current.index % current.columns * 256 + min(255, Int(point.x / bounds.width * 256))
-        let y = current.index / current.columns * 256 + min(255, Int((1 - point.y / bounds.height) * 256))
+        let size = current.bitmap.pixelsWide / current.columns
+        let x = current.index % current.columns * size + min(size - 1, Int((point.x - drawingRect.minX) / drawingRect.width * CGFloat(size)))
+        let y = current.index / current.columns * size + min(size - 1, Int((1 - (point.y - drawingRect.minY) / drawingRect.height) * CGFloat(size)))
         return (current.bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.15
     }
 
@@ -326,13 +431,13 @@ private final class PetView: NSView {
     }
 
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { "Pet, press or stroke to pet" }
+    override func accessibilityLabel() -> String? { acceptsInvitationResponse ? "猫咪，长按或轻抚回应亲近邀请" : "长按或轻抚，摸摸猫咪" }
     override func accessibilityPerformPress() -> Bool { onPet?(); return true }
 }
 
 private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let panel = NSPanel(
-        contentRect: NSRect(x: 0, y: 0, width: 144, height: 144),
+        contentRect: NSRect(x: 0, y: 0, width: 180, height: 144),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
     )
     private let feedbackPanel = NSPanel(
@@ -340,22 +445,37 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
     )
     private let feedbackLabel = NSTextField(labelWithString: "")
-    private let pet = PetView(frame: NSRect(x: 0, y: 0, width: 144, height: 144))
+    private let pet = PetView(frame: NSRect(x: 0, y: 0, width: 180, height: 144))
     private let relationship: PetRelationship
     private let feedingPanel = NSPanel(
         contentRect: NSRect(x: 0, y: 0, width: 144, height: 32),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
     )
-    private let feedingButton = NSButton(title: "Feed", target: nil, action: nil)
+    private let feedingButton = NSButton(title: "喂食", target: nil, action: nil)
     private var feedingItem: NSMenuItem!
     private var promptItem: NSMenuItem!
     private var pendingFeeding = false
     private var visibleSince = elapsedSeconds()
     private var guideUntil: TimeInterval = 0
     private var sleeping = false
+    private var invitation: InvitationAction?
+    private var invitationItem: NSMenuItem!
+    private var invitationPromptItem: NSMenuItem!
+    private var invitationUnavailable = false
+    private var invitationDue: TimeInterval
+    private var feedbackUntil: TimeInterval = 0
+    private var lastInvitationTick: TimeInterval
+    private let elapsed: () -> TimeInterval
+    private let invitationDelay: () -> TimeInterval
 
-    init(relationship: PetRelationship = PetRelationship()) {
+    init(relationship: PetRelationship = PetRelationship(),
+         elapsed: @escaping () -> TimeInterval = elapsedSeconds,
+         invitationDelay: @escaping () -> TimeInterval = { .random(in: 1800...3600) }) {
         self.relationship = relationship
+        self.elapsed = elapsed
+        self.invitationDelay = invitationDelay
+        invitationDue = elapsed() + invitationDelay()
+        lastInvitationTick = elapsed()
         super.init()
     }
     private var statusItem: NSStatusItem!
@@ -410,13 +530,17 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         feedingButton.bezelStyle = .rounded
         feedingButton.target = self
         feedingButton.action = #selector(requestFeeding)
-        feedingButton.setAccessibilityLabel("Feed cat")
-        feedingPanel.title = "Feed cat"
+        feedingButton.setAccessibilityLabel("喂食")
+        feedingPanel.title = "喂食"
         feedingPanel.contentView!.addSubview(feedingButton)
         pet.onClick = { [weak self] in
             guard let self else { return }
             guard !self.pendingFeeding && self.pet.feedingIndex == nil else {
-                self.showFeedback("Enjoying a meal")
+                self.showFeedback("正在吃饭")
+                return
+            }
+            if self.invitation != nil {
+                self.showFeedback(self.invitation?.acceptsResponse == true ? "可以长按或轻抚回应" : "稍等一下…")
                 return
             }
             self.pet.bounceUntil = Date().addingTimeInterval(0.7)
@@ -424,13 +548,16 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         pet.onPet = { [weak self] in
             guard let self else { return }
+            guard self.panel.isVisible, !self.sleeping else { return }
+            if self.invitation?.acceptsResponse == true { self.respondToInvitation(); return }
+            if self.invitation?.responded == true { self.showFeedback("稍等一下…"); return }
             guard !self.pendingFeeding && self.pet.feedingIndex == nil && !self.pendingPetting else {
-                self.showFeedback("One moment…")
+                self.showFeedback("稍等一下…")
                 return
             }
             self.pet.bounceUntil = .distantPast
             if self.pet.reactionIndex == nil {
-                if self.pet.expectingIndex != nil || self.pet.lickIndex != nil || self.pet.nuzzleIndex != nil || (self.idlePlaying && self.pet.frameIndex > 0) {
+                if self.invitation != nil || self.pet.expectingIndex != nil || self.pet.lickIndex != nil || self.pet.nuzzleIndex != nil || (self.idlePlaying && self.pet.frameIndex > 0) {
                     self.pendingPetting = true
                 } else {
                     self.startPetting()
@@ -453,17 +580,23 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(todayItem)
         menu.addItem(.separator())
         menu.autoenablesItems = false
-        feedingItem = NSMenuItem(title: "Feed", action: #selector(requestFeeding), keyEquivalent: "")
+        feedingItem = NSMenuItem(title: "喂食", action: #selector(requestFeeding), keyEquivalent: "")
         feedingItem.target = self
         menu.addItem(feedingItem)
-        promptItem = NSMenuItem(title: "Offer feeding reminders", action: #selector(toggleFeedingPrompts), keyEquivalent: "")
+        promptItem = NSMenuItem(title: "主动讨食提示", action: #selector(toggleFeedingPrompts), keyEquivalent: "")
         promptItem.target = self
         menu.addItem(promptItem)
+        invitationItem = NSMenuItem(title: "回应亲近邀请", action: #selector(respondToInvitation), keyEquivalent: "")
+        invitationItem.target = self
+        menu.addItem(invitationItem)
+        invitationPromptItem = NSMenuItem(title: "主动亲近邀请", action: #selector(toggleInvitations), keyEquivalent: "")
+        invitationPromptItem.target = self
+        menu.addItem(invitationPromptItem)
         menu.addItem(.separator())
-        visibilityItem = NSMenuItem(title: "Hide Pet", action: #selector(toggleVisibility), keyEquivalent: "")
+        visibilityItem = NSMenuItem(title: "隐藏猫咪", action: #selector(toggleVisibility), keyEquivalent: "")
         visibilityItem.target = self
         menu.addItem(visibilityItem)
-        let quitItem = NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
         menu.delegate = self
@@ -471,7 +604,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshRelationshipMenu(relationship.snapshot())
         if relationship.consumeFeedingGuide() {
             guideUntil = elapsedSeconds() + 8
-            showFeedback("Feed, or hold / stroke to pet", for: 8)
+            showFeedback("可以喂食，也可以长按或轻抚摸摸它", for: 8)
         }
         refreshFeedingControls()
         let center = NSWorkspace.shared.notificationCenter
@@ -485,6 +618,48 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.tick()
         }
         RunLoop.main.add(timer!, forMode: .common)
+    }
+
+    private func restartInvitationWait() {
+        invitationDue = elapsed() + invitationDelay()
+        lastInvitationTick = elapsed()
+    }
+
+    private func startInvitation() {
+        guard !invitationUnavailable, relationship.canInviteToday else { return }
+        guard invitationSheet != nil else {
+            invitationUnavailable = true
+            showFeedback("亲近动作暂时不可用，仍可以摸摸或喂食", for: 3)
+            return
+        }
+        guard let first = relationship.beginInvitation() else { return }
+        invitation = InvitationAction()
+        pet.invitationIndex = 0
+        pet.bounceUntil = .distantPast
+        lastInvitationTick = elapsed()
+        showFeedback(first ? "它开始主动找你亲近了，可以轻抚回应" : "它想和你亲近，可以轻抚回应", for: 4)
+        refreshFeedingControls()
+    }
+
+    @objc private func respondToInvitation() {
+        guard panel.isVisible, !sleeping, !pendingFeeding,
+              invitation?.respond() == true else { return }
+        pet.cancelGesture()
+        pet.invitationIndex = invitation?.frame
+        let update = relationship.recordPetting()
+        applyCareUpdate(update)
+        if !update.didGrow { showFeedback("它很喜欢你的回应") }
+        refreshFeedingControls()
+    }
+
+    @objc private func toggleInvitations() {
+        relationship.invitationsEnabled.toggle()
+        restartInvitationWait()
+        if !relationship.invitationsEnabled {
+            invitation?.cancel()
+            pet.invitationIndex = invitation?.frame
+        }
+        refreshFeedingControls()
     }
 
     private func startPetting() {
@@ -508,29 +683,31 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func requestFeeding() {
         guard panel.isVisible, !sleeping else { return }
-        guard !pendingFeeding, pet.feedingIndex == nil, !pendingPetting else {
-            showFeedback("One moment…")
+        guard !pendingFeeding, pet.feedingIndex == nil, !pendingPetting, invitation?.responded != true else {
+            showFeedback("稍等一下…")
             return
         }
         guard feedingSheet != nil else {
-            showFeedback("Meal unavailable. Please try again.", for: 3)
+            showFeedback("暂时无法喂食，请稍后重试", for: 3)
             return
         }
-        guard relationship.snapshot().canFeed else { showFeedback("Already full"); return }
+        guard relationship.snapshot().canFeed else { showFeedback("已经吃饱了"); return }
         pet.cancelGesture()
         pendingFeeding = true
+        invitation?.cancel()
+        pet.invitationIndex = invitation?.frame
         guideUntil = 0
         refreshFeedingControls()
         if !hasActiveAction { startFeeding() }
     }
 
     private var hasActiveAction: Bool {
-        idlePlaying || pet.reactionIndex != nil || pet.lickIndex != nil || pet.nuzzleIndex != nil || pet.feedingIndex != nil || pet.expectingIndex != nil
+        invitation != nil || idlePlaying || pet.reactionIndex != nil || pet.lickIndex != nil || pet.nuzzleIndex != nil || pet.feedingIndex != nil || pet.expectingIndex != nil
     }
 
     private func startFeeding() {
         pendingFeeding = false
-        guard feedingSheet != nil else { showFeedback("Meal unavailable. Please try again."); return }
+        guard feedingSheet != nil else { showFeedback("暂时无法喂食，请稍后重试"); return }
         pet.bounceUntil = .distantPast
         pet.feedingIndex = 0
         animationTick = 0
@@ -541,6 +718,9 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshRelationshipMenu(update.snapshot)
         showRelationshipFeedback(update)
         if update.didAdvanceStage && update.snapshot.stage == .familiar { nextNuzzleAt = Date() }
+        if update.didAdvanceStage && update.snapshot.stage == .trusted && relationship.invitationsEnabled {
+            invitationDue = elapsed()
+        }
     }
 
     @objc private func toggleFeedingPrompts() {
@@ -550,13 +730,16 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshFeedingControls() {
         let canFeed = relationship.snapshot().canFeed
-        let title = pendingFeeding ? "Preparing…" : pet.feedingIndex != nil ? "Enjoying a meal…" : canFeed ? "Feed" : "Already full"
-        let enabled = panel.isVisible && !sleeping && !pendingFeeding && pet.feedingIndex == nil && !pendingPetting && canFeed
+        let title = pendingFeeding ? "准备开饭…" : pet.feedingIndex != nil ? "正在吃饭…" : canFeed ? "喂食" : "已经吃饱了"
+        let enabled = panel.isVisible && !sleeping && !pendingFeeding && pet.feedingIndex == nil && !pendingPetting && invitation?.responded != true && canFeed
         feedingButton.title = title
         feedingButton.isEnabled = enabled
         feedingItem?.title = title
         feedingItem?.isEnabled = enabled
         promptItem?.state = relationship.feedingPromptsEnabled ? .on : .off
+        pet.acceptsInvitationResponse = panel.isVisible && !sleeping && !pendingFeeding && invitation?.acceptsResponse == true
+        invitationItem?.isEnabled = pet.acceptsInvitationResponse
+        invitationPromptItem?.state = relationship.invitationsEnabled ? .on : .off
         let hoverArea = panel.frame.union(feedingPanel.frame)
         let show = panel.isVisible && !sleeping && (elapsedSeconds() < guideUntil || hoverArea.contains(NSEvent.mouseLocation))
         if show && !feedingPanel.isVisible { feedingPanel.orderFrontRegardless() }
@@ -565,6 +748,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func willSleep() {
         sleeping = true
+        restartInvitationWait()
         pet.cancelGesture()
         pendingFeeding = false
         pendingPetting = false
@@ -573,6 +757,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func didWake() {
         sleeping = false
+        restartInvitationWait()
         visibleSince = elapsedSeconds()
         refreshFeedingControls()
     }
@@ -589,10 +774,23 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func tick() {
         guard panel.isVisible, !sleeping else { return }
         refreshFeedingControls()
+        let now = elapsed()
+        let passed = max(0, now - lastInvitationTick)
+        lastInvitationTick = now
+        if invitation != nil {
+            invitation?.advance(passed)
+            pet.invitationIndex = invitation?.frame
+            if invitation?.phase == .finished {
+                invitation = nil
+                pet.invitationIndex = nil
+                finishAction()
+                refreshFeedingControls()
+            }
+        }
         let duration = pet.feedingIndex != nil || pet.expectingIndex != nil ? 5 : pet.reactionIndex.map { pettedTicks[$0] }
             ?? pet.nuzzleIndex.map { nuzzleTicks[$0] }
             ?? pet.lickIndex.map { lickTicks[$0] }
-            ?? 4
+            ?? (idlePlaying ? idleTicks[pet.frameIndex] : 4)
         animationTick += 1
         guard animationTick >= duration else { pet.checkLongPress(); return }
         animationTick = 0
@@ -602,7 +800,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if let index = pet.feedingIndex {
             if index == 19, let update = relationship.completeFeeding() {
                 applyCareUpdate(update)
-                if !update.didGrow { showFeedback("That was lovely. All full!") }
+                if !update.didGrow { showFeedback("真好吃，吃饱啦！") }
             }
             if index < 23 {
                 pet.feedingIndex = index + 1
@@ -626,10 +824,13 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !hasActiveAction {
             if pendingFeeding { startFeeding() }
             else if pendingPetting { startPetting() }
+            else if !invitationUnavailable && relationship.canInviteToday && now >= invitationDue && now >= feedbackUntil {
+                startInvitation()
+            }
             else if Date() >= nextNuzzleAt && relationship.snapshot().stage != .initial { startNuzzle() }
             else if feedingSheet != nil && relationship.recordFeedingPrompt(visibleFor: elapsedSeconds() - visibleSince) {
                 pet.expectingIndex = 0
-                showFeedback("A little snack?", for: 5)
+                showFeedback("想吃点东西啦", for: 5)
             } else if Date() >= nextIdleAt {
                 if nextActionIsLick { pet.lickIndex = 0 }
                 else { idlePlaying = true }
@@ -648,7 +849,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let screen = NSScreen.main else { return }
         let bounds = screen.visibleFrame
         panel.setFrameOrigin(NSPoint(x: bounds.maxX - panel.frame.width - 20, y: bounds.minY + 20))
-        feedingPanel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: panel.frame.maxY + 2))
+        feedingPanel.setFrameOrigin(NSPoint(x: panel.frame.midX - feedingPanel.frame.width / 2, y: panel.frame.maxY + 2))
         feedbackPanel.setFrameOrigin(NSPoint(
             x: max(bounds.minX, min(bounds.maxX - feedbackPanel.frame.width, panel.frame.midX - feedbackPanel.frame.width / 2)),
             y: min(bounds.maxY - feedbackPanel.frame.height, feedingPanel.frame.maxY + 2)))
@@ -660,26 +861,25 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshRelationshipMenu(_ snapshot: PetRelationship.Snapshot) {
-        let day = snapshot.daysTogether == 1 ? "day" : "days"
-        relationshipItem.title = "Together \(snapshot.daysTogether) \(day) · \(title(for: snapshot.stage))"
-        todayItem.title = snapshot.didGrowToday ? "Today: Cared for" : "Today: Ready for care"
+        relationshipItem.title = "相伴 \(snapshot.daysTogether) 天 · \(title(for: snapshot.stage))"
+        todayItem.title = snapshot.didGrowToday ? "今天：已经照料" : "今天：还没照料"
     }
 
     private func title(for stage: PetRelationship.Stage) -> String {
         switch stage {
-        case .initial: "Initial"
-        case .familiar: "Familiar"
-        case .trusted: "Trusted"
+        case .initial: "初识"
+        case .familiar: "熟悉"
+        case .trusted: "信任"
         }
     }
 
     private func showRelationshipFeedback(_ update: PetRelationship.Update) {
         guard update.didGrow else { return }
         let stage = title(for: update.snapshot.stage)
-        let visualText = update.didAdvanceStage ? "\(stage)!" : "♥ +1"
+        let visualText = update.didAdvanceStage ? "\(stage)啦！" : "♥ +1"
         let announcement = update.didAdvanceStage
-            ? "Relationship is now \(stage)."
-            : "Relationship grew by one."
+            ? "你们的关系已变为\(stage)。"
+            : "亲密天数增加一天。"
 
         showFeedback(visualText, announcement: announcement)
     }
@@ -687,6 +887,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showFeedback(_ text: String, for seconds: TimeInterval = 1.8, announcement: String? = nil) {
         guard panel.isVisible, !sleeping else { return }
         feedbackGeneration += 1
+        feedbackUntil = elapsed() + seconds
         let generation = feedbackGeneration
         feedbackLabel.stringValue = text
         feedbackPanel.orderFrontRegardless()
@@ -699,19 +900,20 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleVisibility() {
+        restartInvitationWait()
         if panel.isVisible {
             dismissControls()
             pendingFeeding = false
             pendingPetting = false
             pet.cancelGesture()
             panel.orderOut(nil)
-            visibilityItem.title = "Show Pet"
+            visibilityItem.title = "显示猫咪"
         } else {
             nextNuzzleAt = Date().addingTimeInterval(180)
             visibleSince = elapsedSeconds()
             placeAtScreenEdge()
             panel.orderFrontRegardless()
-            visibilityItem.title = "Hide Pet"
+            visibilityItem.title = "隐藏猫咪"
         }
         refreshFeedingControls()
     }
@@ -889,15 +1091,15 @@ private extension PetRelationship {
 }
 
 if CommandLine.arguments.contains("--check") {
-    precondition(sheet.size == NSSize(width: 1536, height: 1024))
-    precondition(idleX.count == 7 && idleX.last == sheet.size.width && idleY.count == 5 && idleY.last == sheet.size.height && frameCount == 24)
+    precondition(sheet.size == NSSize(width: 1536, height: 2304))
+    precondition(idleX.count == 7 && idleX.last == sheet.size.width && idleY.count == 10 && idleY.last == sheet.size.height && frameCount == 52)
     precondition(pettedSheet.size == NSSize(width: 1536, height: 1280))
     precondition(pettedX.last == pettedSheet.size.width && pettedY.last == pettedSheet.size.height)
     precondition(lickSheet.size == NSSize(width: 1536, height: 1280) && lickX.last == lickSheet.size.width && lickY.last == lickSheet.size.height)
     precondition(!isPetGesture(0.1, 20) && isPetGesture(0.3, 20) && isPetGesture(0.6, 0))
     let wait = nextIdleTime(after: .distantPast).timeIntervalSince(.distantPast)
     precondition((10...15).contains(wait))
-    let view = PetView(frame: NSRect(x: 0, y: 0, width: 144, height: 144))
+    let view = PetView(frame: NSRect(x: 0, y: 0, width: 180, height: 144))
     precondition(!view.isOnCat(NSPoint(x: 2, y: 2)) && view.isOnCat(NSPoint(x: 72, y: 70)))
     PetRelationship.runChecks()
     print("Pet frames, gestures, and relationship OK")

@@ -18,4 +18,9 @@ if [[ -f assets/feeding.png ]]; then
 else
     rm -f "$app/Contents/Resources/feeding.png"
 fi
+if [[ -f assets/invitation.png ]]; then
+    cp assets/invitation.png "$app/Contents/Resources/invitation.png"
+else
+    rm -f "$app/Contents/Resources/invitation.png"
+fi
 open "$app"
