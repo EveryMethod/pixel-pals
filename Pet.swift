@@ -244,6 +244,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var nextActionIsLick = true
     private var nextNuzzleAt = Date().addingTimeInterval(180)
     private var nextIdleAt = Date.distantFuture
+    private var pendingPetting = false
     private var animationTick = 0
     private var timer: Timer?
     private var feedbackGeneration = 0
@@ -281,12 +282,12 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pet.onPet = { [weak self] in
             guard let self else { return }
             self.pet.bounceUntil = .distantPast
-            self.pet.lickIndex = nil
-            self.pet.nuzzleIndex = nil
-            self.idlePlaying = false
             if self.pet.reactionIndex == nil {
-                self.pet.reactionIndex = 0
-                self.animationTick = 0
+                if self.pet.lickIndex != nil || self.pet.nuzzleIndex != nil || (self.idlePlaying && self.pet.frameIndex > 0) {
+                    self.pendingPetting = true
+                } else {
+                    self.startPetting()
+                }
             }
             let update = self.relationship.recordPetting()
             self.refreshRelationshipMenu(update.snapshot)
@@ -323,6 +324,15 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.tick()
         }
         RunLoop.main.add(timer!, forMode: .common)
+    }
+
+    private func startPetting() {
+        pendingPetting = false
+        pet.lickIndex = nil
+        pet.nuzzleIndex = nil
+        idlePlaying = false
+        pet.reactionIndex = 0
+        animationTick = 0
     }
 
     private func startNuzzle() {
@@ -391,6 +401,9 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.pet.frameIndex = 0
             }
             self.nextActionIsLick.toggle()
+        }
+        if pendingPetting && pet.reactionIndex == nil && pet.lickIndex == nil && pet.nuzzleIndex == nil && !idlePlaying {
+            startPetting()
         }
         self.pet.checkLongPress()
     }
