@@ -274,6 +274,7 @@ private final class PetRelationship {
     }
 
     func recordPetting() -> Update { recordCare() }
+    func recordPlaying() -> Update { recordCare() }
 
     private func recordCare() -> Update {
         let date = now()
@@ -334,6 +335,7 @@ private final class PetRelationship {
 private final class PetView: NSView {
     var onClick: (() -> Void)?
     var onPet: (() -> Void)?
+    var playPose: Int? { didSet { needsDisplay = true } }
     var frameIndex = 0 { didSet { needsDisplay = true } }
     var reactionIndex: Int? { didSet { needsDisplay = true } }
     var nuzzleIndex: Int? { didSet { needsDisplay = true } }
@@ -348,6 +350,10 @@ private final class PetView: NSView {
     private var distance: CGFloat = 0
 
     private var sprite: (image: NSImage, bitmap: NSBitmapImageRep, index: Int, columns: Int) {
+        if let index = playPose, let image = wandSheet, let bitmap = wandBitmap {
+            if index == 0 || index == 6 { return (sheet, idleBitmap, 0, 6) }
+            return (image, bitmap, index, 6)
+        }
         if let index = invitationIndex, let image = invitationSheet, let bitmap = invitationBitmap {
             return (image, bitmap, index, 6)
         }
@@ -436,7 +442,7 @@ private final class PetView: NSView {
 }
 
 private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let panel = NSPanel(
+    private let panel = PetPanel(
         contentRect: NSRect(x: 0, y: 0, width: 180, height: 144),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
     )
@@ -448,10 +454,17 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let pet = PetView(frame: NSRect(x: 0, y: 0, width: 180, height: 144))
     private let relationship: PetRelationship
     private let feedingPanel = NSPanel(
-        contentRect: NSRect(x: 0, y: 0, width: 144, height: 32),
+        contentRect: NSRect(x: 0, y: 0, width: 220, height: 32),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
     )
     private let feedingButton = NSButton(title: "喂食", target: nil, action: nil)
+    private let playButton = NSButton(title: "玩一会儿", target: nil, action: nil)
+    private var playHelpItem: NSMenuItem!
+    private var playItem: NSMenuItem!
+    private let wandView = WandView(frame: NSRect(x: 0, y: 0, width: 180, height: 144))
+    private var play: WandAction?
+    private var pendingPlay = false
+    private var announcedGrab = false
     private var feedingItem: NSMenuItem!
     private var promptItem: NSMenuItem!
     private var pendingFeeding = false
@@ -526,15 +539,26 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         feedingPanel.hasShadow = false
         feedingPanel.level = .floating
         feedingPanel.collectionBehavior = panel.collectionBehavior
-        feedingButton.frame = feedingPanel.contentView!.bounds
+        feedingButton.frame = NSRect(x: 0, y: 0, width: 100, height: 32)
         feedingButton.bezelStyle = .rounded
         feedingButton.target = self
         feedingButton.action = #selector(requestFeeding)
         feedingButton.setAccessibilityLabel("喂食")
         feedingPanel.title = "喂食"
         feedingPanel.contentView!.addSubview(feedingButton)
+        playButton.frame = NSRect(x: 104, y: 0, width: 116, height: 32)
+        playButton.bezelStyle = .rounded
+        playButton.target = self
+        playButton.action = #selector(requestPlay)
+        feedingPanel.contentView!.addSubview(playButton)
+        wandView.isHidden = true
+        wandView.setAccessibilityElement(true)
+        panel.contentView!.addSubview(wandView)
+        wandView.onMove = { [weak self] point in self?.moveToy(to: point) }
+        wandView.onEnd = { [weak self] in self?.endPlay() }
         pet.onClick = { [weak self] in
             guard let self else { return }
+            guard !self.playInProgress else { self.showFeedback("请先结束玩耍"); return }
             guard !self.pendingFeeding && self.pet.feedingIndex == nil else {
                 self.showFeedback("正在吃饭")
                 return
@@ -549,6 +573,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pet.onPet = { [weak self] in
             guard let self else { return }
             guard self.panel.isVisible, !self.sleeping else { return }
+            guard !self.playInProgress else { self.showFeedback("请先结束玩耍"); return }
             if self.invitation?.acceptsResponse == true { self.respondToInvitation(); return }
             if self.invitation?.responded == true { self.showFeedback("稍等一下…"); return }
             guard !self.pendingFeeding && self.pet.feedingIndex == nil && !self.pendingPetting else {
@@ -583,6 +608,12 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         feedingItem = NSMenuItem(title: "喂食", action: #selector(requestFeeding), keyEquivalent: "")
         feedingItem.target = self
         menu.addItem(feedingItem)
+        playItem = NSMenuItem(title: "玩一会儿", action: #selector(requestPlay), keyEquivalent: "")
+        playItem.target = self
+        menu.addItem(playItem)
+        playHelpItem = NSMenuItem(title: "怎么玩逗猫棒", action: #selector(showPlayHelp), keyEquivalent: "")
+        playHelpItem.target = self
+        menu.addItem(playHelpItem)
         promptItem = NSMenuItem(title: "主动讨食提示", action: #selector(toggleFeedingPrompts), keyEquivalent: "")
         promptItem.target = self
         menu.addItem(promptItem)
@@ -620,6 +651,96 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(timer!, forMode: .common)
     }
 
+    private var playInProgress: Bool { pendingPlay || play != nil }
+
+    @objc private func showPlayHelp() {
+        showFeedback("拖动或用方向键移动，靠近猫爪停住；Esc 结束", for: 8)
+    }
+
+    @objc private func requestPlay() {
+        if playInProgress { endPlay(); return }
+        guard panel.isVisible, !sleeping else { return }
+        guard !pendingFeeding, pet.feedingIndex == nil, !pendingPetting,
+              pet.reactionIndex == nil, invitation?.responded != true else {
+            showFeedback("稍等一下，正在照料"); return
+        }
+        guard wandSheet != nil else { showFeedback("玩耍动作暂时不可用，仍可以喂食或摸摸"); return }
+        pet.cancelGesture()
+        pet.bounceUntil = .distantPast
+        pendingPlay = true
+        invitation?.cancel()
+        pet.invitationIndex = invitation?.frame
+        if !hasActiveAction { startPlay() }
+        refreshFeedingControls()
+    }
+
+    private func startPlay() {
+        pendingPlay = false
+        play = WandAction()
+        announcedGrab = false
+        pet.setAccessibilityElement(false)
+        wandView.isHidden = false
+        wandView.action = play
+        panel.allowsPlayFocus = true
+        panel.makeKey()
+        panel.makeFirstResponder(wandView)
+        showFeedback("移动玩具靠近猫爪，停住试试；Esc 结束", for: 5)
+        lastInvitationTick = elapsed()
+        refreshFeedingControls()
+    }
+
+    private func moveToy(to point: NSPoint) {
+        play?.move(to: point)
+        wandView.action = play
+        if play?.canGrab == true && !announcedGrab {
+            announcedGrab = true
+            showFeedback("停住，让它抓住试试", for: 2)
+        }
+    }
+
+    @objc private func endPlay() {
+        pendingPlay = false
+        play?.cancel()
+        if play == nil { refreshFeedingControls() }
+    }
+
+    private func clearPlay() {
+        let wasPlaying = play != nil
+        pendingPlay = false
+        play = nil
+        pet.playPose = nil
+        wandView.action = nil
+        wandView.isHidden = true
+        pet.setAccessibilityElement(true)
+        if wasPlaying {
+            pet.frameIndex = 0
+            panel.makeFirstResponder(nil)
+            panel.resignKey()
+            panel.allowsPlayFocus = false
+            finishAction()
+        }
+    }
+
+    private func advancePlay(_ seconds: TimeInterval) {
+        let hadSucceeded = play?.succeeded == true
+        play?.advance(seconds)
+        if play?.succeeded == true && !hadSucceeded {
+            let update = relationship.recordPlaying()
+            applyCareUpdate(update)
+            if !update.didGrow { showFeedback("抓住啦，玩得真开心！") }
+        }
+        guard let current = play else { return }
+        pet.playPose = current.pose
+        // Existing gaze frames return to neutral before the dedicated reaching track begins.
+        pet.frameIndex = current.gaze < 0 ? 26 + Int(-current.gaze) : Int(current.gaze)
+        wandView.action = current
+        if current.isFinished {
+            clearPlay()
+            showFeedback(current.succeeded ? "玩耍结束，继续陪着你" : "玩耍结束，想玩时再来", for: 2)
+            refreshFeedingControls()
+        }
+    }
+
     private func restartInvitationWait() {
         invitationDue = elapsed() + invitationDelay()
         lastInvitationTick = elapsed()
@@ -642,7 +763,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func respondToInvitation() {
-        guard panel.isVisible, !sleeping, !pendingFeeding,
+        guard !playInProgress, panel.isVisible, !sleeping, !pendingFeeding,
               invitation?.respond() == true else { return }
         pet.cancelGesture()
         pet.invitationIndex = invitation?.frame
@@ -683,6 +804,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func requestFeeding() {
         guard panel.isVisible, !sleeping else { return }
+        guard !playInProgress else { showFeedback("请先结束玩耍"); return }
         guard !pendingFeeding, pet.feedingIndex == nil, !pendingPetting, invitation?.responded != true else {
             showFeedback("稍等一下…")
             return
@@ -702,7 +824,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var hasActiveAction: Bool {
-        invitation != nil || idlePlaying || pet.reactionIndex != nil || pet.lickIndex != nil || pet.nuzzleIndex != nil || pet.feedingIndex != nil || pet.expectingIndex != nil
+        play != nil || invitation != nil || idlePlaying || pet.reactionIndex != nil || pet.lickIndex != nil || pet.nuzzleIndex != nil || pet.feedingIndex != nil || pet.expectingIndex != nil
     }
 
     private func startFeeding() {
@@ -731,22 +853,37 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refreshFeedingControls() {
         let canFeed = relationship.snapshot().canFeed
         let title = pendingFeeding ? "准备开饭…" : pet.feedingIndex != nil ? "正在吃饭…" : canFeed ? "喂食" : "已经吃饱了"
-        let enabled = panel.isVisible && !sleeping && !pendingFeeding && pet.feedingIndex == nil && !pendingPetting && invitation?.responded != true && canFeed
+        let enabled = !playInProgress && panel.isVisible && !sleeping && !pendingFeeding && pet.feedingIndex == nil && !pendingPetting && invitation?.responded != true && canFeed
         feedingButton.title = title
         feedingButton.isEnabled = enabled
         feedingItem?.title = title
         feedingItem?.isEnabled = enabled
         promptItem?.state = relationship.feedingPromptsEnabled ? .on : .off
-        pet.acceptsInvitationResponse = panel.isVisible && !sleeping && !pendingFeeding && invitation?.acceptsResponse == true
+        let playTitle = pendingPlay ? "取消准备玩耍" : play != nil ? "结束玩耍" : "玩一会儿"
+        let canPlay = panel.isVisible && !sleeping && (playInProgress ||
+            (!pendingFeeding && pet.feedingIndex == nil && !pendingPetting && pet.reactionIndex == nil && invitation?.responded != true))
+        playButton.title = playTitle
+        playButton.isEnabled = canPlay
+        playItem?.title = playTitle
+        playItem?.isEnabled = canPlay
+        if !canPlay && panel.isVisible && !sleeping {
+            let reason = pendingFeeding || pet.feedingIndex != nil ? "正在吃饭" : "正在亲近"
+            playButton.title = reason
+            playItem?.title = "玩一会儿（\(reason)，请稍候）"
+        }
+        playButton.toolTip = "拖动或用方向键移动玩具，靠近猫爪停住；Esc 结束"
+        playHelpItem?.isEnabled = panel.isVisible && !sleeping
+        pet.acceptsInvitationResponse = !playInProgress && panel.isVisible && !sleeping && !pendingFeeding && invitation?.acceptsResponse == true
         invitationItem?.isEnabled = pet.acceptsInvitationResponse
         invitationPromptItem?.state = relationship.invitationsEnabled ? .on : .off
         let hoverArea = panel.frame.union(feedingPanel.frame)
-        let show = panel.isVisible && !sleeping && (elapsedSeconds() < guideUntil || hoverArea.contains(NSEvent.mouseLocation))
+        let show = panel.isVisible && !sleeping && (playInProgress || elapsedSeconds() < guideUntil || hoverArea.contains(NSEvent.mouseLocation))
         if show && !feedingPanel.isVisible { feedingPanel.orderFrontRegardless() }
         if !show && feedingPanel.isVisible { feedingPanel.orderOut(nil) }
     }
 
     @objc private func willSleep() {
+        clearPlay()
         sleeping = true
         restartInvitationWait()
         pet.cancelGesture()
@@ -762,7 +899,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshFeedingControls()
     }
 
-    @objc private func screenChanged() { placeAtScreenEdge() }
+    @objc private func screenChanged() { clearPlay(); placeAtScreenEdge(); refreshFeedingControls() }
 
     private func dismissControls() {
         feedbackGeneration += 1
@@ -777,6 +914,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let now = elapsed()
         let passed = max(0, now - lastInvitationTick)
         lastInvitationTick = now
+        if play != nil { advancePlay(passed); return }
         if invitation != nil {
             invitation?.advance(passed)
             pet.invitationIndex = invitation?.frame
@@ -824,6 +962,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !hasActiveAction {
             if pendingFeeding { startFeeding() }
             else if pendingPetting { startPetting() }
+            else if pendingPlay { startPlay() }
             else if !invitationUnavailable && relationship.canInviteToday && now >= invitationDue && now >= feedbackUntil {
                 startInvitation()
             }
@@ -849,7 +988,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let screen = NSScreen.main else { return }
         let bounds = screen.visibleFrame
         panel.setFrameOrigin(NSPoint(x: bounds.maxX - panel.frame.width - 20, y: bounds.minY + 20))
-        feedingPanel.setFrameOrigin(NSPoint(x: panel.frame.midX - feedingPanel.frame.width / 2, y: panel.frame.maxY + 2))
+        feedingPanel.setFrameOrigin(NSPoint(x: max(bounds.minX, min(bounds.maxX - feedingPanel.frame.width, panel.frame.midX - feedingPanel.frame.width / 2)), y: panel.frame.maxY + 2))
         feedbackPanel.setFrameOrigin(NSPoint(
             x: max(bounds.minX, min(bounds.maxX - feedbackPanel.frame.width, panel.frame.midX - feedbackPanel.frame.width / 2)),
             y: min(bounds.maxY - feedbackPanel.frame.height, feedingPanel.frame.maxY + 2)))
@@ -902,6 +1041,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleVisibility() {
         restartInvitationWait()
         if panel.isVisible {
+            clearPlay()
             dismissControls()
             pendingFeeding = false
             pendingPetting = false
@@ -918,7 +1058,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshFeedingControls()
     }
 
-    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func quit() { clearPlay(); NSApp.terminate(nil) }
 }
 
 private extension PetRelationship {
@@ -1090,6 +1230,9 @@ private extension PetRelationship {
     }
 }
 
+@main
+private enum PixelPals {
+static func main() {
 if CommandLine.arguments.contains("--check") {
     precondition(sheet.size == NSSize(width: 1536, height: 2304))
     precondition(idleX.count == 7 && idleX.last == sheet.size.width && idleY.count == 10 && idleY.last == sheet.size.height && frameCount == 52)
@@ -1108,4 +1251,7 @@ if CommandLine.arguments.contains("--check") {
     let delegate = PetApp()
     app.delegate = delegate
     app.run()
+}
+
+}
 }
