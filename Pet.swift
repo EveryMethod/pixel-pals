@@ -14,9 +14,12 @@ private let pettedBitmap = NSBitmapImageRep(data: try! Data(contentsOf: Bundle.m
 private let idleX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
 private let idleY: [CGFloat] = [0, 256, 512, 768, 1024]
 private let lickX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
-private let lickY: [CGFloat] = [0, 256, 512, 768, 1024]
+private let lickY: [CGFloat] = [0, 256, 512, 768, 1024, 1280]
 private let pettedX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
-private let pettedY: [CGFloat] = [0, 256, 512, 768, 1024]
+private let pettedY: [CGFloat] = [0, 256, 512, 768, 1024, 1280]
+private let lickTicks = Array(repeating: 4, count: 26)
+private let pettedTicks = [3, 3, 3, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 3]
+private let nuzzleTicks = [3, 1, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 1, 4, 4, 4]
 private let frameCount = 24
 private func nextIdleTime(after date: Date) -> Date {
     date.addingTimeInterval(.random(in: 10...15))
@@ -155,7 +158,7 @@ private final class PetView: NSView {
 
     private var sprite: (image: NSImage, bitmap: NSBitmapImageRep, index: Int, columns: Int) {
         if let index = reactionIndex { return (pettedSheet, pettedBitmap, index, 6) }
-        if let index = nuzzleIndex { return (nuzzleSheet, nuzzleBitmap, index, 4) }
+        if let index = nuzzleIndex { return (nuzzleSheet, nuzzleBitmap, index, 6) }
         if let index = lickIndex { return (lickSheet, lickBitmap, index, 6) }
         return (sheet, idleBitmap, frameIndex, 6)
     }
@@ -334,15 +337,19 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func tick() {
         guard panel.isVisible else { return }
-        // 24 Hz clock: petting advances every 3 ticks (8 fps), other actions every 4 (6 fps).
+        // Frame durations are measured in 24 Hz timer ticks.
+        let duration = pet.reactionIndex.map { pettedTicks[$0] }
+            ?? pet.nuzzleIndex.map { nuzzleTicks[$0] }
+            ?? pet.lickIndex.map { lickTicks[$0] }
+            ?? 4
         animationTick += 1
-        guard animationTick >= (pet.reactionIndex == nil ? 4 : 3) else {
+        guard animationTick >= duration else {
             pet.checkLongPress()
             return
         }
         animationTick = 0
         if let index = self.pet.nuzzleIndex {
-            if index < 15 {
+            if index < nuzzleTicks.count - 1 {
                 self.pet.nuzzleIndex = index + 1
             } else {
                 self.pet.nuzzleIndex = nil
@@ -350,7 +357,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.nextIdleAt = nextIdleTime(after: Date())
             }
         } else if let index = self.pet.reactionIndex {
-            if index < 23 {
+            if index < pettedTicks.count - 1 {
                 self.pet.reactionIndex = index + 1
             } else {
                 self.pet.reactionIndex = nil
@@ -359,7 +366,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.nextIdleAt = nextIdleTime(after: Date())
             }
         } else if let index = self.pet.lickIndex {
-            if index < frameCount - 1 {
+            if index < lickTicks.count - 1 {
                 self.pet.lickIndex = index + 1
             } else {
                 self.pet.lickIndex = nil
@@ -625,9 +632,9 @@ private extension PetRelationship {
 if CommandLine.arguments.contains("--check") {
     precondition(sheet.size == NSSize(width: 1536, height: 1024))
     precondition(idleX.count == 7 && idleX.last == sheet.size.width && idleY.count == 5 && idleY.last == sheet.size.height && frameCount == 24)
-    precondition(pettedSheet.size == NSSize(width: 1536, height: 1024))
+    precondition(pettedSheet.size == NSSize(width: 1536, height: 1280))
     precondition(pettedX.last == pettedSheet.size.width && pettedY.last == pettedSheet.size.height)
-    precondition(lickSheet.size == NSSize(width: 1536, height: 1024) && lickX.last == lickSheet.size.width && lickY.last == lickSheet.size.height)
+    precondition(lickSheet.size == NSSize(width: 1536, height: 1280) && lickX.last == lickSheet.size.width && lickY.last == lickSheet.size.height)
     precondition(!isPetGesture(0.1, 20) && isPetGesture(0.3, 20) && isPetGesture(0.6, 0))
     let wait = nextIdleTime(after: .distantPast).timeIntervalSince(.distantPast)
     precondition((10...15).contains(wait))
