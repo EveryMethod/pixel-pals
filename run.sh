@@ -13,4 +13,9 @@ cp assets/idle.png "$app/Contents/Resources/idle.png"
 cp assets/petted.png "$app/Contents/Resources/petted.png"
 cp assets/lick.png "$app/Contents/Resources/lick.png"
 cp assets/nuzzle.png "$app/Contents/Resources/nuzzle.png"
+if [[ -f assets/feeding.png ]]; then
+    cp assets/feeding.png "$app/Contents/Resources/feeding.png"
+else
+    rm -f "$app/Contents/Resources/feeding.png"
+fi
 open "$app"
