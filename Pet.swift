@@ -69,8 +69,11 @@ private struct InvitationAction {
     var acceptsResponse: Bool { !responded && (phase == .preparing || phase == .inviting) }
     var frame: Int {
         switch phase {
-        case .preparing: min(7, Int(elapsed / 0.22))
-        case .inviting: [7, 8, 9, 10, 11, 10, 9, 8][Int(elapsed / 0.25) % 8]
+        case .preparing:
+            if elapsed < 0.11 { 0 }
+            else if elapsed < 0.22 { 1 }
+            else { min(8, 1 + Int(elapsed / 0.22)) }
+        case .inviting: [8, 9, 10, 11, 12, 11, 10, 9][Int(elapsed / 0.25) % 8]
         case .finishing, .returningEarly, .finished: finishIndex
         }
     }
@@ -103,14 +106,14 @@ private struct InvitationAction {
             case .inviting:
                 guard elapsed >= 8 else { return }
                 elapsed -= 8
-                finishIndex = 8
+                finishIndex = 9
                 phase = .finishing
             case .finishing:
-                let duration: TimeInterval = finishIndex < 12 ? (responded ? 0.12 : 0.25)
-                    : finishIndex < 16 ? (responded ? 0.32 : 0.4) : 0.16
+                let duration: TimeInterval = finishIndex < 13 ? (responded ? 0.12 : 0.25)
+                    : finishIndex < 17 ? (responded ? 0.32 : 0.4) : 0.16
                 guard elapsed >= duration else { return }
                 elapsed -= duration
-                if finishIndex == 26 { phase = .finished; return }
+                if finishIndex == 27 { phase = .finished; return }
                 finishIndex += 1
             case .returningEarly:
                 guard elapsed >= 0.16 else { return }
@@ -132,7 +135,7 @@ private struct InvitationAction {
                 if action.phase == .finished { break }
                 action.advance(0.05)
             }
-            precondition(action.phase == .finished && visited == Set(0...26))
+            precondition(action.phase == .finished && visited == Set(0...27))
         }
         for time in [0.0, 0.88, 2.76, 7.51] {
             var action = InvitationAction()
