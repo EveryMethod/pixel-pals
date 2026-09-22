@@ -26,10 +26,10 @@ struct WandAction {
             ((30...72).contains(target.x) || (108...150).contains(target.x))
     }
     var displayTarget: NSPoint {
-        let held = NSPoint(x: side < 0 ? 64 : 111, y: side < 0 ? 46 : 18)
+        let held = NSPoint(x: side < 0 ? 64 : 100, y: side < 0 ? 46 : 36)
         switch phase {
         case .grabbing:
-            let progress = min(1, max(0, (phaseTime - 0.25) / 0.45))
+            let progress = min(1, max(0, phaseTime / 0.70))
             return NSPoint(x: target.x + (held.x - target.x) * progress,
                            y: target.y + (held.y - target.y) * progress)
         case .satisfied: return held
