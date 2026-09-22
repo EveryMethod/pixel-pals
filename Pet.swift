@@ -23,18 +23,18 @@ private let lickX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
 private let lickY: [CGFloat] = [0, 256, 512, 768, 1024, 1280]
 private let pettedX: [CGFloat] = [0, 256, 512, 768, 1024, 1280, 1536]
 private let pettedY: [CGFloat] = [0, 256, 512, 768, 1024, 1280]
-private let lickTicks = Array(repeating: 4, count: 26)
+private let lickTicks = [4, 4, 4, 4, 4, 4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
 // Ease into and out of a glance; return a little faster without changing poses.
 private let idleGlanceTicks = [4, 2, 2, 2, 1, 1, 1, 1, 1, 2, 2, 2, 4,
                                4, 2, 2, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3]
 private let idleTicks = idleGlanceTicks + idleGlanceTicks
-private let pettedTicks = [3, 3, 3, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 3, 3, 3, 3, 3, 3]
-private let nuzzleTicks = [3, 1, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 1, 4, 4, 4]
+private let pettedTicks = [3, 3, 3, 3, 3, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 3, 3, 3, 3, 3, 3]
+private let nuzzleTicks = [3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 4, 4, 4]
 // A missing feeding resource disables only feeding, not the existing pet.
 private let feedingBitmap: NSBitmapImageRep? = {
     guard let url = Bundle.main.url(forResource: "feeding", withExtension: "png"),
           let data = try? Data(contentsOf: url), let bitmap = NSBitmapImageRep(data: data),
-          bitmap.pixelsWide == 1536, bitmap.pixelsHigh == 1024,
+          bitmap.pixelsWide == 1536, bitmap.pixelsHigh == 1280,
           bitmap.hasAlpha, (bitmap.colorAt(x: 0, y: 0)?.alphaComponent ?? 1) < 0.1 else { return nil }
     return bitmap
 }()
@@ -42,13 +42,13 @@ private let feedingSheet: NSImage? = {
     guard feedingBitmap != nil,
           let url = Bundle.main.url(forResource: "feeding", withExtension: "png") else { return nil }
     let image = NSImage(contentsOf: url)
-    image?.size = NSSize(width: 1536, height: 1024)
+    image?.size = NSSize(width: 1536, height: 1280)
     return image
 }()
 private let invitationBitmap: NSBitmapImageRep? = {
     guard let url = Bundle.main.url(forResource: "invitation", withExtension: "png"),
           let data = try? Data(contentsOf: url), let bitmap = NSBitmapImageRep(data: data),
-          bitmap.pixelsWide == 1920, bitmap.pixelsHigh == 1280,
+          bitmap.pixelsWide == 1920, bitmap.pixelsHigh == 1600,
           bitmap.hasAlpha, (bitmap.colorAt(x: 0, y: 0)?.alphaComponent ?? 1) < 0.1 else { return nil }
     return bitmap
 }()
@@ -61,49 +61,102 @@ private let invitationSheet: NSImage? = {
 
 // ponytail: one interaction with two outcomes; no general animation state machine.
 private struct InvitationAction {
-    enum Phase { case preparing, inviting, satisfied, returning, finished }
+    enum Phase { case preparing, inviting, finishing, returningEarly, finished }
     private(set) var phase: Phase = .preparing
     private var elapsed: TimeInterval = 0
+    private var finishIndex = 0
     private(set) var responded = false
     var acceptsResponse: Bool { !responded && (phase == .preparing || phase == .inviting) }
     var frame: Int {
         switch phase {
         case .preparing: min(7, Int(elapsed / 0.22))
         case .inviting: [7, 8, 9, 10, 11, 10, 9, 8][Int(elapsed / 0.25) % 8]
-        case .satisfied: min(15, 12 + Int(elapsed / 0.4))
-        case .returning: max(0, 7 - Int(elapsed / 0.22))
-        case .finished: 0
+        case .finishing, .returningEarly, .finished: finishIndex
         }
     }
     mutating func respond() -> Bool {
         guard acceptsResponse else { return false }
         responded = true
-        if phase == .inviting { phase = .satisfied; elapsed = 0 }
+        beginFinishing()
         return true
     }
     mutating func cancel() {
         guard !responded, phase == .preparing || phase == .inviting else { return }
-        let start = phase == .preparing ? frame : 7
-        phase = .returning
-        elapsed = Double(7 - start) * 0.22
+        finishIndex = frame
+        phase = finishIndex == 0 ? .finished : .returningEarly
+        elapsed = 0
+    }
+    private mutating func beginFinishing() {
+        finishIndex = frame
+        phase = .finishing
+        elapsed = 0
     }
     mutating func advance(_ seconds: TimeInterval) {
         guard phase != .finished else { return }
         elapsed += max(0, seconds)
-        while phase != .finished {
-            let duration: TimeInterval = phase == .inviting ? 8 : phase == .satisfied ? 1.6 : 1.76
-            guard elapsed >= duration else { break }
-            elapsed -= duration
+        while true {
             switch phase {
-            case .preparing: phase = responded ? .satisfied : .inviting
-            case .inviting, .satisfied: phase = .returning
-            case .returning, .finished: phase = .finished
+            case .preparing:
+                guard elapsed >= 1.76 else { return }
+                elapsed -= 1.76
+                phase = .inviting
+            case .inviting:
+                guard elapsed >= 8 else { return }
+                elapsed -= 8
+                finishIndex = 8
+                phase = .finishing
+            case .finishing:
+                let duration: TimeInterval = finishIndex < 12 ? (responded ? 0.12 : 0.25)
+                    : finishIndex < 16 ? (responded ? 0.32 : 0.4) : 0.16
+                guard elapsed >= duration else { return }
+                elapsed -= duration
+                if finishIndex == 26 { phase = .finished; return }
+                finishIndex += 1
+            case .returningEarly:
+                guard elapsed >= 0.16 else { return }
+                elapsed -= 0.16
+                if finishIndex == 0 { phase = .finished; return }
+                finishIndex -= 1
+            case .finished: return
             }
         }
     }
+
+    static func runChecks() {
+        for path in 0..<2 {
+            var action = InvitationAction()
+            if path == 0 { precondition(action.respond()) }
+            var visited = Set<Int>()
+            for _ in 0..<300 {
+                visited.insert(action.frame)
+                if action.phase == .finished { break }
+                action.advance(0.05)
+            }
+            precondition(action.phase == .finished && visited == Set(0...26))
+        }
+        for time in [0.0, 0.88, 2.76, 7.51] {
+            var action = InvitationAction()
+            action.advance(time)
+            var previous = action.frame
+            action.cancel()
+            for _ in 0..<50 {
+                precondition(action.frame <= previous)
+                previous = action.frame
+                if action.phase == .finished { break }
+                action.advance(0.05)
+            }
+            precondition(action.phase == .finished && action.frame == 0)
+        }
+        var respondedDuringPreparation = InvitationAction()
+        respondedDuringPreparation.advance(0.66)
+        let start = respondedDuringPreparation.frame
+        precondition(respondedDuringPreparation.respond() && respondedDuringPreparation.frame == start)
+        respondedDuringPreparation.advance(0.12)
+        precondition(respondedDuringPreparation.frame == start + 1)
+    }
 }
 
-private let expectingFrames = [0, 1, 2, 3, 2, 1, 0]
+private let expectingFrames = [0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0]
 private let frameCount = idleTicks.count
 private func nextIdleTime(after date: Date) -> Date {
     date.addingTimeInterval(.random(in: 10...15))
@@ -360,7 +413,7 @@ private final class PetView: NSView {
         if let index = expectingIndex.map({ expectingFrames[$0] }) ?? feedingIndex,
            let image = feedingSheet, let bitmap = feedingBitmap {
             // Share the neutral pose with every other action instead of redrawing the cat at the seam.
-            if index == 0 || index == 23 { return (sheet, idleBitmap, 0, 6) }
+            if index == 0 || index == 29 { return (sheet, idleBitmap, 0, 6) }
             return (image, bitmap, index, 6)
         }
         if let index = reactionIndex { return (pettedSheet, pettedBitmap, index, 6) }
@@ -899,7 +952,12 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshFeedingControls()
     }
 
-    @objc private func screenChanged() { clearPlay(); placeAtScreenEdge(); refreshFeedingControls() }
+    @objc private func screenChanged() {
+        endPlay()
+        lastInvitationTick = elapsed()
+        placeAtScreenEdge()
+        refreshFeedingControls()
+    }
 
     private func dismissControls() {
         feedbackGeneration += 1
@@ -925,7 +983,7 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 refreshFeedingControls()
             }
         }
-        let duration = pet.feedingIndex != nil || pet.expectingIndex != nil ? 5 : pet.reactionIndex.map { pettedTicks[$0] }
+        let duration = pet.feedingIndex != nil || pet.expectingIndex != nil ? 4 : pet.reactionIndex.map { pettedTicks[$0] }
             ?? pet.nuzzleIndex.map { nuzzleTicks[$0] }
             ?? pet.lickIndex.map { lickTicks[$0] }
             ?? (idlePlaying ? idleTicks[pet.frameIndex] : 4)
@@ -936,11 +994,11 @@ private final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if index < expectingFrames.count - 1 { pet.expectingIndex = index + 1 }
             else { pet.expectingIndex = nil; finishAction() }
         } else if let index = pet.feedingIndex {
-            if index == 19, let update = relationship.completeFeeding() {
+            if index == 22, let update = relationship.completeFeeding() {
                 applyCareUpdate(update)
                 if !update.didGrow { showFeedback("真好吃，吃饱啦！") }
             }
-            if index < 23 {
+            if index < 29 {
                 pet.feedingIndex = index + 1
             } else {
                 pet.feedingIndex = nil
@@ -1239,11 +1297,14 @@ if CommandLine.arguments.contains("--check") {
     precondition(pettedSheet.size == NSSize(width: 1536, height: 1280))
     precondition(pettedX.last == pettedSheet.size.width && pettedY.last == pettedSheet.size.height)
     precondition(lickSheet.size == NSSize(width: 1536, height: 1280) && lickX.last == lickSheet.size.width && lickY.last == lickSheet.size.height)
+    precondition(feedingBitmap?.pixelsHigh == 1280 && feedingSheet?.size == NSSize(width: 1536, height: 1280))
+    precondition(pettedTicks.count == 29 && lickTicks.count == 26 && nuzzleTicks.count == 18)
     precondition(!isPetGesture(0.1, 20) && isPetGesture(0.3, 20) && isPetGesture(0.6, 0))
     let wait = nextIdleTime(after: .distantPast).timeIntervalSince(.distantPast)
     precondition((10...15).contains(wait))
     let view = PetView(frame: NSRect(x: 0, y: 0, width: 180, height: 144))
     precondition(!view.isOnCat(NSPoint(x: 2, y: 2)) && view.isOnCat(NSPoint(x: 72, y: 70)))
+    InvitationAction.runChecks()
     PetRelationship.runChecks()
     print("Pet frames, gestures, and relationship OK")
 } else {
