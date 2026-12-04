@@ -174,6 +174,7 @@ public final class PetBehaviorCoordinator {
 
     public var menuBuildCount: Int { menuStateRecomputeCount }
     public var isGesturePressing: Bool { gestureTracker.isPressing }
+    public var windowDragAnchor: CGPoint? { gestureTracker.dragAnchor }
 
     private var tickPeriod: TimeInterval {
         1.0 / max(1, manifest.tickRateHz)
@@ -281,7 +282,8 @@ public final class PetBehaviorCoordinator {
 
     @discardableResult
     public func handleMouseDown(at point: CGPoint, isOnCat: Bool) -> CoordinatorStepResult {
-        guard isVisible, !isSleeping, isOnCat else { return buildStepResult() }
+        gestureTracker.cancel()
+        guard isVisible, !isSleeping, !isPlayInProgress, isOnCat else { return buildStepResult() }
         gestureTracker.begin(at: point, now: monotonicClock.now())
         return buildStepResult()
     }
@@ -522,6 +524,7 @@ public final class PetBehaviorCoordinator {
 
     @discardableResult
     public func handleScreenChanged() -> CoordinatorStepResult {
+        gestureTracker.cancel()
         lastTickAt = monotonicClock.now()
         return endPlay()
     }

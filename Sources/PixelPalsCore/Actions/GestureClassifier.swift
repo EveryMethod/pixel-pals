@@ -12,49 +12,56 @@ public enum PetGestureOutcome: Equatable {
 }
 
 public struct PetGestureTracker {
-    private var pressStartedAt: TimeInterval?
+    private enum Phase { case idle, pressed, leftCat, dragging }
+    private var phase = Phase.idle
+    private var pressStartedAt: TimeInterval = 0
+    private var startPoint: CGPoint = .zero
     private var previousPoint: CGPoint = .zero
     private var distance: CGFloat = 0
 
     public init() {}
 
-    public var isPressing: Bool { pressStartedAt != nil }
+    public var isPressing: Bool { phase == .pressed }
+    public var dragAnchor: CGPoint? { phase == .dragging ? startPoint : nil }
 
     public func remainingLongPressDelay(now: TimeInterval) -> TimeInterval? {
-        guard let started = pressStartedAt else { return nil }
-        return max(0, (started + 0.6) - now)
+        guard isPressing else { return nil }
+        return max(0, (pressStartedAt + 0.6) - now)
     }
 
     public mutating func begin(at point: CGPoint, now: TimeInterval) {
+        phase = .pressed
+        startPoint = point
         pressStartedAt = now
         previousPoint = point
         distance = 0
     }
 
     public mutating func drag(to point: CGPoint, isOnCat: Bool, now: TimeInterval) -> PetGestureOutcome {
-        guard let started = pressStartedAt else { return .none }
-        guard isOnCat else {
-            pressStartedAt = nil
+        guard phase == .pressed || phase == .leftCat else { return .none }
+        let elapsed = max(0, now - pressStartedAt)
+        if elapsed <= 0.2 && hypot(point.x - startPoint.x, point.y - startPoint.y) >= 16 {
+            phase = .dragging
+            return .none
+        }
+        // A press near the silhouette edge can leave it before reaching the drag threshold.
+        guard isOnCat && phase == .pressed else {
+            phase = elapsed <= 0.2 ? .leftCat : .idle
             return .none
         }
         distance += hypot(point.x - previousPoint.x, point.y - previousPoint.y)
         previousPoint = point
-        let elapsed = max(0, now - started)
-        if distance >= 16 && elapsed < 0.2 {
-            pressStartedAt = nil
-            return .none
-        }
         if isPetGesture(elapsed: elapsed, distance: distance) {
-            pressStartedAt = nil
+            phase = .idle
             return .pet
         }
         return .none
     }
 
     public mutating func end(at point: CGPoint, isOnCat: Bool, now: TimeInterval) -> PetGestureOutcome {
-        defer { pressStartedAt = nil }
-        guard let started = pressStartedAt, isOnCat else { return .none }
-        let elapsed = max(0, now - started)
+        defer { phase = .idle }
+        guard isPressing, isOnCat else { return .none }
+        let elapsed = max(0, now - pressStartedAt)
         if isPetGesture(elapsed: elapsed, distance: distance) {
             return .pet
         } else if distance < 8 {
@@ -64,15 +71,14 @@ public struct PetGestureTracker {
     }
 
     public mutating func checkLongPress(now: TimeInterval) -> PetGestureOutcome {
-        guard let started = pressStartedAt else { return .none }
-        if now - started >= 0.6 {
-            pressStartedAt = nil
+        if isPressing && now - pressStartedAt >= 0.6 {
+            phase = .idle
             return .pet
         }
         return .none
     }
 
     public mutating func cancel() {
-        pressStartedAt = nil
+        phase = .idle
     }
 }

@@ -174,10 +174,19 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         surface.onMouseDraggedAt = { [weak self] point, isOnCat in
             guard let self else { return }
-            self.apply(self.coordinator.handleMouseDragged(to: point, isOnCat: isOnCat))
+            if self.coordinator.windowDragAnchor == nil {
+                self.apply(self.coordinator.handleMouseDragged(to: point, isOnCat: isOnCat))
+            }
+            if let anchor = self.coordinator.windowDragAnchor {
+                self.movePet(to: point, holding: anchor)
+            }
         }
         surface.onMouseUpAt = { [weak self] point, isOnCat in
             guard let self else { return }
+            if let anchor = self.coordinator.windowDragAnchor {
+                self.movePet(to: point, holding: anchor)
+                self.keepPetOnScreen()
+            }
             self.apply(self.coordinator.handleMouseUp(at: point, isOnCat: isOnCat))
         }
         surface.onAccessibilityPet = { [weak self] in
@@ -342,7 +351,7 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleVisibility() {
         let step = coordinator.toggleVisibility()
         if coordinator.isVisible {
-            placeAtScreenEdge()
+            keepPetOnScreen()
             panel.orderFrontRegardless()
         } else {
             hoveringPet = false
@@ -372,7 +381,7 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func screenChanged() {
         let step = coordinator.handleScreenChanged()
-        placeAtScreenEdge()
+        keepPetOnScreen()
         apply(step)
     }
 
@@ -460,6 +469,7 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let oldView = petView
+        coordinator.cancelGesture()
         petView = replacement
         bindSurfaceCallbacks(replacement)
         replacement.setAccessibilityElement(!wasPlayFocused)
@@ -680,6 +690,26 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Window Positioning
 
+    private func movePet(to point: CGPoint, holding anchor: CGPoint) {
+        let origin = panel.frame.origin
+        // Both points are in pet-view coordinates. Their difference is the remaining screen displacement.
+        panel.setFrameOrigin(NSPoint(x: origin.x + point.x - anchor.x, y: origin.y + point.y - anchor.y))
+        if feedingPanel.isVisible { placeBubble() }
+    }
+
+    private func keepPetOnScreen() {
+        let frame = panel.frame
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.contains(center) }) {
+            guard let bounds = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
+            panel.setFrameOrigin(NSPoint(
+                x: max(bounds.minX, min(frame.minX, bounds.maxX - frame.width)),
+                y: max(bounds.minY, min(frame.minY, bounds.maxY - frame.height))
+            ))
+        }
+        placeBubble()
+    }
+
     private func placeAtScreenEdge() {
         guard let screen = NSScreen.main else { return }
         let bounds = screen.visibleFrame
@@ -690,9 +720,11 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func placeBubble() {
         guard let bounds = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
         let size = bubble.frame.size
+        let above = panel.frame.maxY + 4
+        let preferredY = above + size.height <= bounds.maxY - 6 ? above : panel.frame.minY - size.height - 4
         let frame = NSRect(
             x: max(bounds.minX + 6, min(bounds.maxX - size.width - 6, panel.frame.midX - size.width / 2)),
-            y: max(bounds.minY + 6, min(bounds.maxY - size.height - 6, panel.frame.maxY + 4)),
+            y: max(bounds.minY + 6, min(bounds.maxY - size.height - 6, preferredY)),
             width: size.width,
             height: size.height
         )
