@@ -1,0 +1,261 @@
+{
+  "version": 1,
+  "tickRateHz": 24,
+  "sheets": {
+    "idle": {
+      "resourceName": "idle",
+      "fileExtension": "png",
+      "pixelWidth": 1536,
+      "pixelHeight": 1024,
+      "columns": 6,
+      "cellWidth": 256,
+      "cellHeight": 256,
+      "tier": "resident",
+      "requiresTransparentCorner": true
+    },
+    "gaze": {
+      "resourceName": "gaze",
+      "fileExtension": "png",
+      "pixelWidth": 1536,
+      "pixelHeight": 2304,
+      "columns": 6,
+      "cellWidth": 256,
+      "cellHeight": 256,
+      "tier": "resident",
+      "requiresTransparentCorner": true
+    },
+    "quiet": {
+      "resourceName": "quiet",
+      "fileExtension": "png",
+      "pixelWidth": 1536,
+      "pixelHeight": 3072,
+      "columns": 6,
+      "cellWidth": 256,
+      "cellHeight": 256,
+      "tier": "resident",
+      "requiresTransparentCorner": true
+    },
+    "leisure": {
+      "resourceName": "leisure",
+      "fileExtension": "png",
+      "pixelWidth": 1536,
+      "pixelHeight": 8192,
+      "columns": 6,
+      "cellWidth": 256,
+      "cellHeight": 256,
+      "tier": "onDemand",
+      "requiresTransparentCorner": true
+    },
+    "petted": {
+      "resourceName": "petted",
+      "fileExtension": "png",
+      "pixelWidth": 1536,
+      "pixelHeight": 1536,
+      "columns": 6,
+      "cellWidth": 256,
+      "cellHeight": 256,
+      "tier": "onDemand",
+      "requiresTransparentCorner": true
+    },
+    "lick": {
+      "resourceName": "lick",
+      "fileExtension": "png",
+      "pixelWidth": 1536,
+      "pixelHeight": 1280,
+      "columns": 6,
+      "cellWidth": 256,
+      "cellHeight": 256,
+      "tier": "onDemand",
+      "requiresTransparentCorner": true
+    },
+    "nuzzle": {
+      "resourceName": "nuzzle",
+      "fileExtension": "png",
+      "pixelWidth": 1536,
+      "pixelHeight": 1024,
+      "columns": 6,
+      "cellWidth": 256,
+      "cellHeight": 256,
+      "tier": "onDemand",
+      "requiresTransparentCorner": true
+    },
+    "feeding": {
+      "resourceName": "feeding",
+      "fileExtension": "png",
+      "pixelWidth": 1536,
+      "pixelHeight": 9472,
+      "columns": 6,
+      "cellWidth": 256,
+      "cellHeight": 256,
+      "tier": "onDemand",
+      "requiresTransparentCorner": true,
+      "requiredCompanion": "feedingFood"
+    },
+    "feedingFood": {
+      "resourceName": "feeding-food",
+      "fileExtension": "png",
+      "pixelWidth": 2048,
+      "pixelHeight": 888,
+      "columns": 32,
+      "cellWidth": 64,
+      "cellHeight": 24,
+      "tier": "onDemand",
+      "requiresTransparentCorner": false
+    },
+    "invitation": {
+      "resourceName": "invitation",
+      "fileExtension": "png",
+      "pixelWidth": 1920,
+      "pixelHeight": 2560,
+      "columns": 6,
+      "cellWidth": 320,
+      "cellHeight": 320,
+      "tier": "onDemand",
+      "requiresTransparentCorner": true
+    },
+    "play": {
+      "resourceName": "play",
+      "fileExtension": "png",
+      "pixelWidth": 1536,
+      "pixelHeight": 1280,
+      "columns": 6,
+      "cellWidth": 256,
+      "cellHeight": 256,
+      "tier": "onDemand",
+      "requiresTransparentCorner": true
+    }
+  },
+  "idle": {
+    "sheet": "idle",
+    "frames": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+    "ticks": [12, 2, 2, 2, 2, 2, 2, 2, 3, 6, 6, 6, 6, 2, 2, 2, 2, 3, 2, 2, 2, 2, 2, 4]
+  },
+  "quiet": {
+    "sheet": "quiet",
+    "breathingFrames": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+    "breathingTicksPerFrame": 3,
+    "quietAFrames": [24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47],
+    "quietBFrames": [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71],
+    "quietTicksPerFrame": 2
+  },
+  "petted": {
+    "sheet": "petted",
+    "frames": [0, 1, 2, 3, 4, 5, 6, 29, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 20, 21, 31, 22, 23, 24, 25, 26, 27, 28],
+    "ticks": [3, 3, 3, 3, 3, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3]
+  },
+  "lick": {
+    "sheet": "lick",
+    "frames": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 26, 17, 18, 19, 20, 21, 22, 23, 24, 25],
+    "ticks": [4, 4, 4, 4, 4, 4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+  },
+  "nuzzle": {
+    "sheet": "nuzzle",
+    "frames": [0, 1, 2, 3, 4, 5, 18, 6, 7, 8, 9, 18, 10, 11, 12, 13, 14, 15, 16, 17],
+    "ticks": [3, 3, 4, 4, 4, 4, 2, 4, 4, 4, 4, 2, 4, 4, 4, 3, 3, 4, 4, 4]
+  },
+  "feeding": {
+    "sheet": "feeding",
+    "foodSheet": "feedingFood",
+    "entryCount": 82,
+    "cycleCount": 73,
+    "coreLast": 220,
+    "bites": 15,
+    "lastBiteCount": 38,
+    "consumedPhase": 7,
+    "ticksPerFrame": 1,
+    "expectingPeakFrame": 49,
+    "expectingTicksPerFrame": 1,
+    "foodOverlay": {
+      "patchWidth": 64,
+      "patchHeight": 24,
+      "columns": 32,
+      "destX": 88,
+      "destY": 28,
+      "canvasWidth": 256,
+      "canvasHeight": 256
+    }
+  },
+  "leisure": {
+    "tail": {
+      "sheet": "leisure",
+      "frames": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+      "baseTicks": 2,
+      "holdTicksByIndex": {}
+    },
+    "lookDown": {
+      "sheet": "leisure",
+      "frames": [24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47],
+      "baseTicks": 3,
+      "holdTicksByIndex": { "10": 12 }
+    },
+    "shift": {
+      "sheet": "leisure",
+      "frames": [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71],
+      "baseTicks": 3,
+      "holdTicksByIndex": {}
+    },
+    "yawn": {
+      "sheet": "leisure",
+      "frames": [72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95],
+      "baseTicks": 3,
+      "holdTicksByIndex": { "10": 6 }
+    },
+    "stretch": {
+      "sheet": "leisure",
+      "frames": [96, 174, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 170, 107, 108, 171, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 175, 119],
+      "baseTicks": 4,
+      "holdTicksByIndex": { "13": 12 }
+    },
+    "groom": {
+      "sheet": "leisure",
+      "frames": [120, 121, 122, 123, 124, 125, 172, 126, 127, 173, 128, 129, 130, 131, 176, 132, 133, 134, 135, 136, 137, 138, 139, 177, 140, 141, 142, 143],
+      "baseTicks": 4,
+      "holdTicksByIndex": {}
+    },
+    "rest": {
+      "sheet": "leisure",
+      "frames": [144, 187, 186, 184, 183, 182, 169, 166, 165, 164, 163, 162, 161, 160, 159, 158, 185, 157, 155, 156, 157, 185, 158, 159, 160, 161, 162, 163, 164, 165, 166, 169, 182, 183, 184, 186, 187, 167],
+      "baseTicks": 2,
+      "holdTicksByIndex": { "18": 720 },
+      "earlyReturnMaxIndex": 18
+    },
+    "drowsy": {
+      "sheet": "quiet",
+      "frames": [24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47],
+      "baseTicks": 3,
+      "holdTicksByIndex": { "10": 96 },
+      "earlyReturnMaxIndex": 11
+    }
+  },
+  "invitation": {
+    "sheet": "invitation",
+    "frames": [0, 34, 1, 35, 2, 3, 36, 4, 37, 5, 38, 6, 7, 39, 8, 9, 40, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 41, 22, 42, 24, 43, 26, 25, 27, 44, 28, 45, 29, 46, 30, 47, 31, 32, 34, 33],
+    "loopStartPose": 10,
+    "loopOffsets": [0, 1, 2, 3, 4, 3, 2, 1],
+    "loopStepSeconds": 0.25,
+    "invitingDuration": 8.0,
+    "returnStepSeconds": 0.16,
+    "preparationPoseDurations": [0.11, 0.11, 0.22, 0.11, 0.22, 0.22, 0.11, 0.22, 0.22, 0.22, 0.22],
+    "bridgeDuration": 0.08333333333333333,
+    "bridgePoseMin": 34,
+    "fastFinishPoses": [20, 22, 27, 28]
+  },
+  "wand": {
+    "sheet": "play",
+    "gazeSheet": "gaze",
+    "areaX": 18,
+    "areaY": 8,
+    "areaWidth": 144,
+    "areaHeight": 112,
+    "dwellTime": 0.8,
+    "maxDuration": 30.0,
+    "grabbingDuration": 0.84,
+    "satisfiedDuration": 0.7,
+    "returnStepSeconds": 0.10,
+    "leftBasePose": 0,
+    "rightBasePose": 6,
+    "leftGrabBasePose": 12,
+    "rightGrabBasePose": 18,
+    "rightGrabBridgePoses": [24, 25]
+  }
+}
