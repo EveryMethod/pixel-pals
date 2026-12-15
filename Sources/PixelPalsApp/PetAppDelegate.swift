@@ -78,13 +78,6 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             now: Date.init,
             elapsed: { clock.now() }
         )
-        self.coordinator = PetBehaviorCoordinator(
-            relationship: relationship,
-            atlasManager: atlasManager,
-            manifest: loadedManifest,
-            monotonicClock: clock,
-            reduceMotion: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-        )
         let surfaceFrame = NSRect(x: 0, y: 0, width: 180, height: 156)
         let initialRivURL = AssetLocator.resolvePetRivURL()
         self.lastRivSignature = Self.rivFileSignature(for: initialRivURL)
@@ -100,6 +93,14 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             self.usingRiveRenderer = false
         }
+        self.coordinator = PetBehaviorCoordinator(
+            relationship: relationship,
+            atlasManager: atlasManager,
+            manifest: loadedManifest,
+            usesSpriteSheets: !usingRiveRenderer,
+            monotonicClock: clock,
+            reduceMotion: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        )
         super.init()
     }
 
@@ -468,6 +469,7 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             usingRiveRenderer = false
         }
 
+        coordinator.setUsesSpriteSheets(!usingRiveRenderer)
         let oldView = petView
         coordinator.cancelGesture()
         petView = replacement
@@ -480,7 +482,7 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         oldView.removeFromSuperview()
 
         rendererItem?.title = makeRendererStatusTitle()
-        petView.apply(effectiveRenderCommand(from: lastRenderCommand))
+        apply(coordinator.currentStep(forcePublish: true))
         syncRendererPlayback()
     }
 
@@ -525,7 +527,15 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             (SemanticPetAction.yawn.rawValue, "9 · Yawn（打哈欠）"),
             (SemanticPetAction.stretch.rawValue, "10 · Stretch（伸懒腰）"),
             (SemanticPetAction.invitation.rawValue, "12 · Invitation（亲近邀请）"),
-            (SemanticPetAction.tail.rawValue, "13 · Tail（悠闲摇尾）")
+            (SemanticPetAction.tail.rawValue, "13 · Tail（悠闲摇尾）"),
+            (SemanticPetAction.loaf.rawValue, "揣爪趴卧"),
+            (SemanticPetAction.washFace.rawValue, "舔爪洗脸"),
+            (SemanticPetAction.scratchEar.rawValue, "挠耳甩头"),
+            (SemanticPetAction.knead.rawValue, "交替踩奶"),
+            (SemanticPetAction.stalk.rawValue, "伏低盯梢"),
+            (SemanticPetAction.missedPounce.rawValue, "扑空寻找"),
+            (SemanticPetAction.sideRestLeft.rawValue, "转身侧卧 · 朝左"),
+            (SemanticPetAction.sideRestRight.rawValue, "转身侧卧 · 朝右")
         ]
         for (tag, title) in presets {
             let item = NSMenuItem(title: title, action: #selector(selectPreviewAction(_:)), keyEquivalent: "")
@@ -580,8 +590,18 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func effectiveRenderCommand(from base: RenderCommand) -> RenderCommand {
         guard let overrideAction = previewOverrideAction else { return base }
         let src = base.animationState
+        let overriddenPosture: RestingPosture = overrideAction == .loaf ? .loafed
+            : overrideAction == .feeding ? .standing
+            : overrideAction == .sideRestLeft ? .sideRestLeft
+            : overrideAction == .sideRestRight ? .sideRestRight
+            : overrideAction == .rest ? .curled : .seated
+        let overriddenMealPhase: FeedingVisualPhase = overrideAction == .feeding ? .liftingAndChewing : .none
         let overriddenState = PetAnimationState(
             action: overrideAction,
+            posture: overriddenPosture,
+            mealPhase: overriddenMealPhase,
+            wandPhase: src.wandPhase,
+            invitePhase: overrideAction == .invitation ? .inviting : src.invitePhase,
             mood: src.mood,
             foodLevel: overrideAction == .feeding ? previewFoodLevel : src.foodLevel,
             isHovering: src.isHovering,
@@ -597,7 +617,7 @@ final class PetAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             poseIndex: base.poseIndex,
             foodOverlayIndex: base.foodOverlayIndex,
             bounceOffset: base.bounceOffset,
-            canvasStyle: overrideAction == .invitation ? .invitation : base.canvasStyle,
+            canvasStyle: (overrideAction == .invitation && !usingRiveRenderer) ? .invitation : base.canvasStyle,
             wandState: base.wandState,
             acceptsInvitationResponse: base.acceptsInvitationResponse,
             isPlayFocused: base.isPlayFocused,

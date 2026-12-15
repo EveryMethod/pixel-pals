@@ -11,15 +11,34 @@ public struct LeisureAction: Equatable {
         case rest
         case drowsy
 
+        case loaf
+        case washFace
+        case scratchEar
+        case knead
+        case sideRestLeft
+        case sideRestRight
+        case stretchRight
+
+        // Legacy sheets supply pacing and a related fallback pose for each Rive timeline.
+        var spriteKind: Self {
+            switch self {
+            case .loaf, .sideRestLeft, .sideRestRight: return .rest
+            case .washFace, .scratchEar: return .groom
+            case .stretchRight: return .stretch
+            case .knead: return .shift
+            default: return self
+            }
+        }
+
         public var manifestKey: ManifestActionKey {
             switch self {
             case .tail: return .leisureTail
             case .lookDown: return .leisureLookDown
-            case .shift: return .leisureShift
+            case .shift, .knead: return .leisureShift
             case .yawn: return .leisureYawn
-            case .stretch: return .leisureStretch
-            case .groom: return .leisureGroom
-            case .rest: return .leisureRest
+            case .stretch, .stretchRight: return .leisureStretch
+            case .groom, .washFace, .scratchEar: return .leisureGroom
+            case .rest, .loaf, .sideRestLeft, .sideRestRight: return .leisureRest
             case .drowsy: return .leisureDrowsy
             }
         }

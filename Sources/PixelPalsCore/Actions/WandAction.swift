@@ -20,10 +20,15 @@ public struct WandAction: Equatable {
     private var phaseTime: Double = 0
     private var dwell: Double = 0
     private var dwellOrigin = CGPoint(x: 145, y: 112)
+    private var stillTime: TimeInterval = 0
+    private var escapeWindow: TimeInterval = 0
+    private var searchRemaining: TimeInterval = 0
+    private var lastPreyPosition = CGPoint.zero
     private var moved = false
     private var returnPose = 0
     private var returnTarget = CGPoint.zero
     private var returnTime: Double = 0
+    private var releaseExtension: Double = 0
     public private(set) var gaze: Double = 0
 
     public init(spec: WandSequenceSpec = SequenceManifest.builtInDefault.wand!) {
@@ -35,9 +40,65 @@ public struct WandAction: Equatable {
     public var isFinished: Bool { phase == .finished }
     public var acceptsMovement: Bool { phase == .playing }
 
+    public var visualAction: SemanticPetAction {
+        guard phase == .playing else { return .play }
+        if searchRemaining > 0 { return .missedPounce }
+        return moved && stillTime >= 0.25 ? .stalk : .play
+    }
+
+    public var wandVisualPhase: WandVisualPhase {
+        switch phase {
+        case .playing:
+            if searchRemaining > 0 { return .none }
+            if moved && stillTime >= 0.25 { return .crouching }
+            if reach > 0.25 || (moved && target.y < 76) { return .probing }
+            return .none
+        case .grabbing:
+            return .pouncing
+        case .satisfied:
+            return .satisfied
+        case .returning:
+            let grabBase = side < 0 ? spec.leftGrabBasePose : spec.rightGrabBasePose
+            if releaseExtension > 0 || returnPose >= grabBase {
+                return .releasing
+            }
+            return reach > 0.25 ? .probing : .none
+        case .finished:
+            return .none
+        }
+    }
+
+    public var lookTarget: CGPoint {
+        guard visualAction == .missedPounce else { return displayTarget }
+        if searchRemaining > 0.36 {
+            return lastPreyPosition
+        }
+        let u = min(1.0, max(0.0, (0.36 - searchRemaining) / 0.36))
+        let h = u * u * (3.0 - 2.0 * u)
+        return CGPoint(
+            x: lastPreyPosition.x + (displayTarget.x - lastPreyPosition.x) * h,
+            y: lastPreyPosition.y + (displayTarget.y - lastPreyPosition.y) * h
+        )
+    }
+
     public var canGrab: Bool {
         moved && (8...32).contains(target.y) &&
             ((30...72).contains(target.x) || (108...150).contains(target.x))
+    }
+
+    /// Extension of the catching paw. The toy waits for contact before it follows the paw.
+    public var pawExtension: Double {
+        switch phase {
+        case .grabbing:
+            let t = min(1, max(0, (phaseTime / spec.grabbingDuration - 0.16) / 0.30))
+            return t * t * (3 - 2 * t)
+        case .satisfied:
+            return 1
+        case .returning:
+            return releaseExtension * toyOpacity
+        default:
+            return 0
+        }
     }
 
     public var displayTarget: CGPoint {
@@ -45,13 +106,15 @@ public struct WandAction: Equatable {
         switch phase {
         case .grabbing:
             // Keep the toy still while the paw reaches it; only then bring it back.
-            let progress = min(1, max(0, (phaseTime - 0.28) / 0.42))
+            let progress = min(1, max(0, (phaseTime / spec.grabbingDuration - 0.46) / 0.47))
             return CGPoint(
                 x: target.x + (held.x - target.x) * progress,
                 y: target.y + (held.y - target.y) * progress
             )
         case .satisfied:
-            return held
+            let swayX = sin(phaseTime * 9.0) * 1.5
+            let swayY = abs(sin(phaseTime * 4.5)) * 0.9
+            return CGPoint(x: held.x + swayX, y: held.y - swayY)
         case .returning:
             return returnTarget
         default:
@@ -98,7 +161,17 @@ public struct WandAction: Equatable {
             y: min(bounds.maxY, max(bounds.minY, point.y))
         )
         if next != target { moved = true }
-        if hypot(next.x - dwellOrigin.x, next.y - dwellOrigin.y) > 4 {
+        let distance = hypot(next.x - dwellOrigin.x, next.y - dwellOrigin.y)
+        if distance > 4 {
+            if visualAction == .stalk {
+                lastPreyPosition = dwellOrigin
+                escapeWindow = 0.22
+            }
+            if escapeWindow > 0 && hypot(next.x - lastPreyPosition.x, next.y - lastPreyPosition.y) >= 24 {
+                searchRemaining = 0.85
+                escapeWindow = 0
+            }
+            stillTime = 0
             dwell = 0
             dwellOrigin = next
         }
@@ -112,6 +185,7 @@ public struct WandAction: Equatable {
         let base = side < 0 ? spec.leftBasePose : spec.rightBasePose
         returnPose = pose ?? base
         returnTarget = displayTarget
+        releaseExtension = pawExtension
         phase = .returning
         phaseTime = 0
     }
@@ -126,13 +200,20 @@ public struct WandAction: Equatable {
             switch phase {
             case .playing:
                 duration += dt
+                escapeWindow = max(0, escapeWindow - dt)
+                if searchRemaining > 0 {
+                    searchRemaining = max(0, searchRemaining - dt)
+                    stillTime = 0
+                } else if moved {
+                    stillTime += dt
+                }
                 let desiredSide = target.x < 90 ? -1 : 1
                 if reach == 0 { side = desiredSide }
                 let wantsReach = moved && target.y < 60 && desiredSide == side
                 let gazeGoal = wantsReach || reach > 0 ? 0 : Double(desiredSide * 12)
                 gaze += min(abs(gazeGoal - gaze), dt * 30) * (gazeGoal >= gaze ? 1 : -1)
                 reach = min(5, max(0, reach + (wantsReach && gaze == 0 ? dt : -dt) * 10))
-                if canGrab && side == desiredSide { dwell += dt } else { dwell = 0 }
+                if canGrab && side == desiredSide && searchRemaining == 0 { dwell += dt } else { dwell = 0 }
                 if dwell >= spec.dwellTime && reach >= 5 {
                     phase = .grabbing
                     phaseTime = 0

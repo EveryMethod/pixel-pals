@@ -19,6 +19,9 @@ public enum ActiveAction: Equatable {
     case bounce(until: TimeInterval)
     case quiet(variant: QuietVariant, index: Int)
     case leisure(LeisureAction)
+    case loafTransition(target: RestingPosture, remaining: TimeInterval)
+    case loafPetted(remaining: TimeInterval)
+    case sleepPetted(posture: RestingPosture, remaining: TimeInterval)
     case expecting(index: Int)
     case feeding(index: Int)
     case petted(index: Int)
@@ -133,17 +136,44 @@ public final class PetBehaviorCoordinator {
     public let atlasManager: AtlasCacheManager
     public let manifest: SequenceManifest
 
+    private var usesSpriteSheets: Bool
     private let monotonicClock: MonotonicClock
     private let idleDelay: () -> TimeInterval
     private let nuzzleDelay: () -> TimeInterval
     private let invitationDelay: () -> TimeInterval
     private let reduceMotion: () -> Bool
 
-    public private(set) var activeAction: ActiveAction
+    public private(set) var activeAction: ActiveAction = .idle(frameIndex: 0, playing: false, breathingFrame: nil)
+    public private(set) var restingPosture: RestingPosture = .seated
     public private(set) var pendingIntent: PendingIntent?
     public private(set) var isVisible: Bool = true
     public private(set) var isSleeping: Bool = false
     public private(set) var isHovering: Bool = false
+
+    private enum RecentCareContext: Equatable {
+        case none
+        case meal
+        case petting
+        case wandPlay
+        case invitation
+    }
+
+    private enum AutonomousChoice: Equatable {
+        case staySeatedQuietly
+        case quietPresenceA
+        case quietPresenceB
+        case glanceOrLookDown
+        case tailSway
+        case postureShift
+        case groomPaw
+        case lickWash
+        case scratchEar
+        case kneadIntoLoaf
+        case settleLoaf
+        case singleYawn
+        case seatedStretch
+        case lateralSleep
+    }
 
     private var frameRemainingTime: TimeInterval = 0
     private var breathingRemainingTime: TimeInterval = 0
@@ -152,7 +182,13 @@ public final class PetBehaviorCoordinator {
     private var unattendedTime: TimeInterval = 0
     private var nextDrowsyAt: TimeInterval = 120
     private var nextRestAt: TimeInterval = 300
-    private var nextIdleAction: Int = 0
+    private var recentCareContext: RecentCareContext = .none
+    private var lastCareCompletedAt: TimeInterval = -.infinity
+    private var companionshipStep: UInt64 = 0
+    private var lastAutonomousChoice: AutonomousChoice? = nil
+    private var hasShownPreSleepCueSinceInteraction: Bool = false
+    private var pettingCount = 0
+    private var nextSideRestFacesLeft = true
     private var nextGlanceIsDown: Bool = false
     private var nextIdleAt: TimeInterval = .infinity
     private var nextNuzzleAt: TimeInterval
@@ -171,6 +207,13 @@ public final class PetBehaviorCoordinator {
     private var menuStateRecomputeCount: Int = 0
     private var bounceTriggerCount: Int = 0
     private var petStrokeTriggerCount: Int = 0
+    private var loafRestCyclesRemaining: Int = 0
+
+    // Nominal physical durations aligned 1:1 with compiled Rive posture paths.
+    public static let loafLoweringDuration: TimeInterval = 1.20
+    public static let loafRiseDuration: TimeInterval = 1.20
+    public static let loafPettedDuration: TimeInterval = 2.20
+    public static let sleepPettedDuration: TimeInterval = 1.60
 
     public var menuBuildCount: Int { menuStateRecomputeCount }
     public var isGesturePressing: Bool { gestureTracker.isPressing }
@@ -184,6 +227,7 @@ public final class PetBehaviorCoordinator {
         relationship: PetRelationship,
         atlasManager: AtlasCacheManager,
         manifest: SequenceManifest,
+        usesSpriteSheets: Bool = true,
         monotonicClock: MonotonicClock = SystemMonotonicClock(),
         idleDelay: @escaping () -> TimeInterval = { .random(in: 10...15) },
         nuzzleDelay: @escaping () -> TimeInterval = { .random(in: 180...300) },
@@ -193,6 +237,7 @@ public final class PetBehaviorCoordinator {
         self.relationship = relationship
         self.atlasManager = atlasManager
         self.manifest = manifest
+        self.usesSpriteSheets = usesSpriteSheets
         self.monotonicClock = monotonicClock
         self.idleDelay = idleDelay
         self.nuzzleDelay = nuzzleDelay
@@ -205,14 +250,12 @@ public final class PetBehaviorCoordinator {
         self.nextNuzzleAt = now + 180
         self.invitationDue = now + invitationDelay()
 
-        atlasManager.preloadResidentSheets()
+        if usesSpriteSheets { atlasManager.preloadResidentSheets() }
 
-        if let idleSpec = manifest.idle, atlasManager.acquire(idleSpec.sheet) != nil, !idleSpec.frames.isEmpty {
+        if let idleSpec = manifest.idle, artworkAvailable(idleSpec.sheet), !idleSpec.frames.isEmpty {
             self.activeAction = .idle(frameIndex: 0, playing: true, breathingFrame: nil)
             self.frameRemainingTime = Double(idleSpec.ticks[0]) / max(1, manifest.tickRateHz)
         } else {
-            self.activeAction = .idle(frameIndex: 0, playing: false, breathingFrame: nil)
-            self.frameRemainingTime = 0
             self.nextIdleAt = now + idleDelay()
         }
 
@@ -349,8 +392,8 @@ public final class PetBehaviorCoordinator {
         }
         guard let feedingSpec = manifest.feeding,
               manifest.isActionValid(.feeding),
-              atlasManager.acquire(feedingSpec.sheet) != nil,
-              atlasManager.acquire(feedingSpec.foodSheet) != nil else {
+              artworkAvailable(feedingSpec.sheet),
+              artworkAvailable(feedingSpec.foodSheet) else {
             showFeedback("暂时无法喂食，请稍后重试", for: 3, now: now)
             return buildStepResult()
         }
@@ -363,6 +406,7 @@ public final class PetBehaviorCoordinator {
         guideUntil = 0
         gestureTracker.cancel()
         cancelUnrespondedInvitationIfNeeded()
+        leaveLoafPostureForSeatedCare(now: now)
         pendingIntent = .feeding
         if !hasBlockingActiveAction {
             startFeeding(now: now)
@@ -385,8 +429,8 @@ public final class PetBehaviorCoordinator {
         }
         guard let wandSpec = manifest.wand,
               manifest.isActionValid(.wand),
-              atlasManager.acquire(wandSpec.sheet) != nil,
-              atlasManager.acquire(wandSpec.gazeSheet) != nil else {
+              artworkAvailable(wandSpec.sheet),
+              artworkAvailable(wandSpec.gazeSheet) else {
             showFeedback("玩耍动作暂时不可用，仍可以喂食或摸摸", now: now)
             return buildStepResult()
         }
@@ -394,6 +438,7 @@ public final class PetBehaviorCoordinator {
         feedbackUntil = 0
         gestureTracker.cancel()
         cancelUnrespondedInvitationIfNeeded()
+        leaveLoafPostureForSeatedCare(now: now)
         pendingIntent = .play
         if !hasBlockingActiveAction {
             startPlay(now: now)
@@ -405,7 +450,13 @@ public final class PetBehaviorCoordinator {
     @discardableResult
     public func moveWand(to point: CGPoint) -> CoordinatorStepResult {
         let now = monotonicClock.now()
+        guard isWandActive else { return buildStepResult() }
+        // Pointer events can arrive faster than the timer. Elapsed dwell belongs to the previous target.
+        let dt = max(0, now - lastTickAt)
+        lastTickAt = now
+        advanceActiveAction(dt: dt, now: now)
         guard case .wand(var wand, var announced) = activeAction else {
+            syncActiveSheets()
             return buildStepResult()
         }
         wand.move(to: point)
@@ -447,6 +498,7 @@ public final class PetBehaviorCoordinator {
         }
         gestureTracker.cancel()
         activeAction = .invitation(inv)
+        petStrokeTriggerCount += 1
         let update = relationship.recordPetting()
         applyCareUpdate(update, now: now)
         if !update.didGrow {
@@ -601,8 +653,10 @@ public final class PetBehaviorCoordinator {
     }
 
     private var isPettedActive: Bool {
-        if case .petted = activeAction { return true }
-        return false
+        switch activeAction {
+        case .petted, .loafPetted, .sleepPetted: return true
+        default: return false
+        }
     }
 
     private var isInvitationResponded: Bool {
@@ -627,7 +681,7 @@ public final class PetBehaviorCoordinator {
         switch activeAction {
         case .idle(_, let playing, _):
             return playing
-        case .breathReturn, .bounce, .quiet, .leisure, .expecting, .feeding, .petted, .nuzzle, .lick, .invitation, .wand:
+        case .breathReturn, .bounce, .quiet, .leisure, .loafTransition, .loafPetted, .sleepPetted, .expecting, .feeding, .petted, .nuzzle, .lick, .invitation, .wand:
             return true
         }
     }
@@ -647,6 +701,36 @@ public final class PetBehaviorCoordinator {
         if case .invitation(let inv) = activeAction {
             showFeedback(inv.acceptsResponse ? "可以长按或轻抚回应" : "稍等一下…", now: now)
             return
+        }
+        if case .loafTransition = activeAction {
+            // Mid-lowering or mid-rising tap: immediate subtle micro-feedback without reversing support limbs.
+            bounceTriggerCount += 1
+            return
+        }
+        if case .loafPetted = activeAction {
+            bounceTriggerCount += 1
+            return
+        }
+        if case .sleepPetted = activeAction {
+            bounceTriggerCount += 1
+            return
+        }
+        if case .leisure(let leisure) = activeAction {
+            switch leisure.kind {
+            case .sideRestLeft, .sideRestRight, .rest:
+                guard !usesSpriteSheets else { break }
+                // Gentle tap on a sleeping cat gives soft micro-feedback and wakes via foreleg-prop stretch (never 0ms snap to seated!).
+                bounceTriggerCount += 1
+                startLeisure(leisure.kind == .sideRestRight ? .stretchRight : .stretch, now: now)
+                frameRemainingTime = min(frameRemainingTime, tickPeriod)
+                return
+            case .stretch, .stretchRight:
+                // Mid-stretch tap gives instant micro-feedback while weight-bearing limbs complete forward to safe paw landing.
+                bounceTriggerCount += 1
+                return
+            default:
+                break
+            }
         }
         if hasBlockingActiveAction {
             if pendingIntent == nil {
@@ -680,13 +764,72 @@ public final class PetBehaviorCoordinator {
 
         guard let pettedSpec = manifest.petted,
               manifest.isActionValid(.petted),
-              atlasManager.acquire(pettedSpec.sheet) != nil else {
+              artworkAvailable(pettedSpec.sheet) else {
             showFeedback("抚摸动作暂时不可用，仍可以喂食或玩耍", for: 3, now: now)
             return
         }
 
         if pendingIntent == .bounce {
             pendingIntent = nil
+        }
+
+        // Mid-transition touch: instant ear/face micro-feedback while weight-bearing limbs complete forward
+        // to the nearest safe steady posture (loafed when lowering, seated when rising).
+        if case .loafTransition(let target, let remaining) = activeAction {
+            petStrokeTriggerCount += 1
+            if target == .loafed {
+                restingPosture = .loafed
+                loafRestCyclesRemaining = 2
+                activeAction = .loafPetted(remaining: max(0, remaining) + Self.loafPettedDuration)
+                frameRemainingTime = max(0, remaining) + Self.loafPettedDuration
+            } else {
+                restingPosture = .seated
+                loafRestCyclesRemaining = 0
+                startPetting(triggerStroke: false, extraLeadIn: max(0, remaining))
+            }
+            applyCareUpdate(relationship.recordPetting(), now: now)
+            return
+        }
+
+        // Steady loafed posture: respond in place with pressed ears & squinted eyes and stay loafed.
+        if restingPosture == .loafed {
+            if !isPettedActive {
+                petStrokeTriggerCount += 1
+                loafRestCyclesRemaining = 2
+                activeAction = .loafPetted(remaining: Self.loafPettedDuration)
+                frameRemainingTime = Self.loafPettedDuration
+            }
+            applyCareUpdate(relationship.recordPetting(), now: now)
+            return
+        }
+
+        // Sleeping posture (left/right lateral or curled): respond in place on the floor without popping upright, then wake gently.
+        if !usesSpriteSheets {
+            if case .sleepPetted = activeAction {
+                applyCareUpdate(relationship.recordPetting(), now: now)
+                return
+            }
+            if case .leisure(let leisure) = activeAction {
+                switch leisure.kind {
+                case .sideRestLeft, .sideRestRight, .rest:
+                    let sleepPosture: RestingPosture = leisure.kind == .sideRestRight ? .sideRestRight
+                        : (leisure.kind == .sideRestLeft ? .sideRestLeft : .curled)
+                    restingPosture = sleepPosture
+                    petStrokeTriggerCount += 1
+                    activeAction = .sleepPetted(posture: sleepPosture, remaining: Self.sleepPettedDuration)
+                    frameRemainingTime = Self.sleepPettedDuration
+                    applyCareUpdate(relationship.recordPetting(), now: now)
+                    return
+                case .stretch, .stretchRight:
+                    // Mid-stretch pet: instant ear/body stroke feedback while limbs finish forward paw-planting into seated petting.
+                    petStrokeTriggerCount += 1
+                    pendingIntent = .petting
+                    applyCareUpdate(relationship.recordPetting(), now: now)
+                    return
+                default:
+                    break
+                }
+            }
         }
 
         if !isPettedActive {
@@ -711,6 +854,33 @@ public final class PetBehaviorCoordinator {
         nextDrowsyAt = 120
         nextRestAt = 300
         if case .leisure(var leisure) = activeAction {
+            switch leisure.kind {
+            case .knead, .washFace, .scratchEar:
+                finishAction(now: now)
+                return
+            case .yawn:
+                if !usesSpriteSheets {
+                    finishAction(now: now)
+                    return
+                }
+            case .sideRestLeft, .sideRestRight:
+                if usesSpriteSheets {
+                    finishAction(now: now)
+                }
+                return
+            case .rest:
+                if !usesSpriteSheets {
+                    return
+                }
+            case .stretch, .stretchRight:
+                // Never rewind stretch frames backward; clamp any peak hold so forward paw landing completes naturally.
+                frameRemainingTime = min(frameRemainingTime, Double(leisure.track.baseTicks) * tickPeriod)
+                nextIdleAt = now + idleDelay()
+                return
+            case .loaf:
+                return
+            default: break
+            }
             leisure.wake()
             activeAction = .leisure(leisure)
             // If waking from a long hold frame, immediately clamp remaining hold time to returning base tick.
@@ -737,12 +907,32 @@ public final class PetBehaviorCoordinator {
         }
     }
 
+    private func leaveLoafPostureForSeatedCare(now: TimeInterval) {
+        if case .loafTransition = activeAction {
+            restingPosture = .seated
+            loafRestCyclesRemaining = 0
+            finishAction(now: now)
+        } else if case .leisure(let l) = activeAction,
+                  (l.kind == .sideRestLeft || l.kind == .sideRestRight || l.kind == .rest) {
+            restingPosture = .seated
+            finishAction(now: now)
+        } else if restingPosture == .loafed && !isPettedActive {
+            restingPosture = .seated
+            loafRestCyclesRemaining = 0
+            if case .bounce = activeAction {
+                finishAction(now: now)
+            }
+        }
+    }
+
     private func cleanupForPause(now: TimeInterval) {
         pendingIntent = nil
         gestureTracker.cancel()
         feedbackUntil = 0
         controlsUntil = 0
         guideUntil = 0
+        restingPosture = .seated
+        loafRestCyclesRemaining = 0
         activeAction = .idle(frameIndex: 0, playing: false, breathingFrame: nil)
         frameRemainingTime = 0
         breathingRemainingTime = 0
@@ -752,22 +942,30 @@ public final class PetBehaviorCoordinator {
     private func startBounce(now: TimeInterval) {
         if pendingIntent == .bounce { pendingIntent = nil }
         bounceTriggerCount += 1
-        activeAction = .bounce(until: now + 0.7)
+        if restingPosture == .loafed {
+            loafRestCyclesRemaining = max(loafRestCyclesRemaining, 2)
+            activeAction = .bounce(until: now + 0.55)
+        } else {
+            activeAction = .bounce(until: now + 0.7)
+        }
         frameRemainingTime = tickPeriod
     }
 
-    private func startPetting() {
+    private func startPetting(triggerStroke: Bool = true, extraLeadIn: TimeInterval = 0) {
         if pendingIntent == .petting { pendingIntent = nil }
-        petStrokeTriggerCount += 1
+        if triggerStroke {
+            petStrokeTriggerCount += 1
+        }
         guard let spec = manifest.petted,
               manifest.isActionValid(.petted),
-              atlasManager.acquire(spec.sheet) != nil,
+              artworkAvailable(spec.sheet),
               !spec.ticks.isEmpty else {
             finishAction(now: monotonicClock.now())
             return
         }
+        pettingCount += 1
         activeAction = .petted(index: 0)
-        frameRemainingTime = Double(spec.ticks[0]) * tickPeriod
+        frameRemainingTime = Double(spec.ticks[0]) * tickPeriod + extraLeadIn
     }
 
     private func startNuzzle(now: TimeInterval) {
@@ -775,7 +973,7 @@ public final class PetBehaviorCoordinator {
         petStrokeTriggerCount += 1
         guard let spec = manifest.nuzzle,
               manifest.isActionValid(.nuzzle),
-              atlasManager.acquire(spec.sheet) != nil,
+              artworkAvailable(spec.sheet),
               !spec.ticks.isEmpty else {
             finishAction(now: now)
             return
@@ -787,7 +985,7 @@ public final class PetBehaviorCoordinator {
     private func startLick(now: TimeInterval) {
         guard let spec = manifest.lick,
               manifest.isActionValid(.lick),
-              atlasManager.acquire(spec.sheet) != nil,
+              artworkAvailable(spec.sheet),
               !spec.ticks.isEmpty else {
             finishAction(now: now)
             return
@@ -800,8 +998,8 @@ public final class PetBehaviorCoordinator {
         if pendingIntent == .feeding { pendingIntent = nil }
         guard let spec = manifest.feeding,
               manifest.isActionValid(.feeding),
-              atlasManager.acquire(spec.sheet) != nil,
-              atlasManager.acquire(spec.foodSheet) != nil else {
+              artworkAvailable(spec.sheet),
+              artworkAvailable(spec.foodSheet) else {
             showFeedback("暂时无法喂食，请稍后重试", now: now)
             finishAction(now: now)
             return
@@ -813,7 +1011,7 @@ public final class PetBehaviorCoordinator {
     private func startExpecting(now: TimeInterval) {
         guard let spec = manifest.feeding,
               manifest.isActionValid(.feeding),
-              atlasManager.acquire(spec.sheet) != nil else {
+              artworkAvailable(spec.sheet) else {
             return
         }
         activeAction = .expecting(index: 0)
@@ -825,8 +1023,8 @@ public final class PetBehaviorCoordinator {
         if pendingIntent == .play { pendingIntent = nil }
         guard let spec = manifest.wand,
               manifest.isActionValid(.wand),
-              atlasManager.acquire(spec.sheet) != nil,
-              atlasManager.acquire(spec.gazeSheet) != nil else {
+              artworkAvailable(spec.sheet),
+              artworkAvailable(spec.gazeSheet) else {
             showFeedback("玩耍动作暂时不可用，仍可以喂食或摸摸", now: now)
             finishAction(now: now)
             return
@@ -839,20 +1037,80 @@ public final class PetBehaviorCoordinator {
     private func startLeisure(_ kind: LeisureAction.Kind, now: TimeInterval) {
         guard !reduceMotion(),
               manifest.isActionValid(kind.manifestKey),
-              let track = manifest.leisure[kind.rawValue],
-              atlasManager.acquire(track.sheet) != nil else {
+              let track = manifest.leisure[kind.spriteKind.rawValue],
+              artworkAvailable(track.sheet) else {
             finishAction(now: now)
             return
         }
-        let leisure = LeisureAction(kind: kind, track: track)
+        if kind == .loaf {
+            loafRestCyclesRemaining = 2
+            if restingPosture == .loafed {
+                finishAction(now: now)
+            } else {
+                activeAction = .loafTransition(target: .loafed, remaining: Self.loafLoweringDuration)
+                frameRemainingTime = Self.loafLoweringDuration
+            }
+            return
+        }
+        loafRestCyclesRemaining = 0
+        switch kind {
+        case .sideRestLeft:
+            restingPosture = .sideRestLeft
+        case .sideRestRight:
+            restingPosture = .sideRestRight
+        case .rest:
+            restingPosture = .curled
+        case .stretch:
+            if restingPosture != .sideRestLeft && restingPosture != .curled {
+                restingPosture = .seated
+            }
+        case .stretchRight:
+            restingPosture = .sideRestRight
+        default:
+            restingPosture = .seated
+        }
+        let effectiveTrack: LeisureTrackSpec
+        if !usesSpriteSheets {
+            switch kind {
+            case .knead:
+                // Full 3-cycle 5-toed alternating kneading + wrist-fold settle into loaf.15 (104 ticks = 4.33s < 5.0s)
+                effectiveTrack = LeisureTrackSpec(sheet: track.sheet, frames: Array(0..<26), baseTicks: 4)
+            case .yawn:
+                // Single non-looping asymmetric yawn window (68 ticks = 2.83s; ends on non-looping 'sit', zero re-entry!)
+                effectiveTrack = LeisureTrackSpec(sheet: track.sheet, frames: Array(0..<17), baseTicks: 4)
+            case .scratchEar:
+                // Anatomical hind-leg lift + behind-ear rubs + smooth lower + post-scratch head shake (84 ticks = 3.50s)
+                effectiveTrack = LeisureTrackSpec(sheet: track.sheet, frames: Array(0..<21), baseTicks: 4)
+            default:
+                effectiveTrack = track
+            }
+        } else {
+            effectiveTrack = track
+        }
+        let leisure = LeisureAction(kind: kind, track: effectiveTrack)
         activeAction = .leisure(leisure)
         frameRemainingTime = Double(leisure.frameTicks) * tickPeriod
+    }
+
+    private func startLoafRise(now: TimeInterval) {
+        guard restingPosture == .loafed else {
+            finishAction(now: now)
+            return
+        }
+        loafRestCyclesRemaining = 0
+        if reduceMotion() {
+            restingPosture = .seated
+            finishAction(now: now)
+            return
+        }
+        activeAction = .loafTransition(target: .seated, remaining: Self.loafRiseDuration)
+        frameRemainingTime = Self.loafRiseDuration
     }
 
     private func startQuiet(_ variant: QuietVariant, now: TimeInterval) {
         guard let spec = manifest.quiet,
               manifest.isActionValid(.quiet),
-              atlasManager.acquire(spec.sheet) != nil else {
+              artworkAvailable(spec.sheet) else {
             startIdleGlance(now: now)
             return
         }
@@ -863,7 +1121,7 @@ public final class PetBehaviorCoordinator {
     private func startIdleGlance(now: TimeInterval) {
         guard let spec = manifest.idle,
               manifest.isActionValid(.idle),
-              atlasManager.acquire(spec.sheet) != nil,
+              artworkAvailable(spec.sheet),
               !spec.ticks.isEmpty else {
             finishAction(now: now)
             return
@@ -876,7 +1134,7 @@ public final class PetBehaviorCoordinator {
         guard !invitationUnavailable, relationship.canInviteToday else { return }
         guard let spec = manifest.invitation,
               manifest.isActionValid(.invitation),
-              atlasManager.acquire(spec.sheet) != nil else {
+              artworkAvailable(spec.sheet) else {
             invitationUnavailable = true
             showFeedback("亲近动作暂时不可用，仍可以摸摸或喂食", for: 3, now: now)
             return
@@ -887,6 +1145,9 @@ public final class PetBehaviorCoordinator {
     }
 
     private func finishAction(now: TimeInterval) {
+        if restingPosture == .sideRestLeft || restingPosture == .sideRestRight || restingPosture == .curled {
+            restingPosture = .seated
+        }
         activeAction = .idle(frameIndex: 0, playing: false, breathingFrame: nil)
         frameRemainingTime = 0
         breathingRemainingTime = 0
@@ -935,6 +1196,43 @@ public final class PetBehaviorCoordinator {
                 finishAction(now: now)
             }
 
+        case .loafTransition(let target, let remaining):
+            let next = remaining - dt
+            if next <= 1e-6 {
+                restingPosture = target
+                finishAction(now: now)
+            } else {
+                activeAction = .loafTransition(target: target, remaining: next)
+                frameRemainingTime = next
+            }
+
+        case .loafPetted(let remaining):
+            let next = remaining - dt
+            if next <= 1e-6 {
+                restingPosture = .loafed
+                recentCareContext = .petting
+                lastCareCompletedAt = now
+                hasShownPreSleepCueSinceInteraction = true
+                finishAction(now: now)
+            } else {
+                activeAction = .loafPetted(remaining: next)
+                frameRemainingTime = next
+            }
+
+        case .sleepPetted(let sleepPosture, let remaining):
+            let next = remaining - dt
+            if next <= 1e-6 {
+                restingPosture = sleepPosture
+                if pendingIntent == nil && !reduceMotion() {
+                    startLeisure(sleepPosture == .sideRestRight ? .stretchRight : .stretch, now: now)
+                } else {
+                    finishAction(now: now)
+                }
+            } else {
+                activeAction = .sleepPetted(posture: sleepPosture, remaining: next)
+                frameRemainingTime = next
+            }
+
         case .wand(var wand, let announced):
             let hadSucceeded = wand.succeeded
             wand.advance(dt)
@@ -948,6 +1246,9 @@ public final class PetBehaviorCoordinator {
             }
             if wand.isFinished {
                 let succeeded = wand.succeeded
+                recentCareContext = .wandPlay
+                lastCareCompletedAt = now
+                hasShownPreSleepCueSinceInteraction = false
                 finishAction(now: now)
                 showFeedback(succeeded ? "玩耍结束，继续陪着你" : "玩耍结束，想玩时再来", for: 2, now: now)
             } else {
@@ -957,6 +1258,11 @@ public final class PetBehaviorCoordinator {
         case .invitation(var inv):
             inv.advance(dt)
             if inv.phase == .finished {
+                if inv.responded {
+                    recentCareContext = .invitation
+                    lastCareCompletedAt = now
+                    hasShownPreSleepCueSinceInteraction = false
+                }
                 finishAction(now: now)
             } else {
                 activeAction = .invitation(inv)
@@ -995,7 +1301,14 @@ public final class PetBehaviorCoordinator {
                         showFeedback("真好吃，吃饱啦！", now: now)
                     }
                 }
-                finishAction(now: now)
+                recentCareContext = .meal
+                lastCareCompletedAt = now
+                hasShownPreSleepCueSinceInteraction = false
+                if pendingIntent == nil && !reduceMotion() {
+                    startLeisure(.washFace, now: now)
+                } else {
+                    finishAction(now: now)
+                }
             }
 
         case .petted(let index):
@@ -1010,7 +1323,14 @@ public final class PetBehaviorCoordinator {
                 activeAction = .petted(index: next)
                 frameRemainingTime = Double(spec.ticks[next]) * tickPeriod
             } else {
-                finishAction(now: now)
+                recentCareContext = .petting
+                lastCareCompletedAt = now
+                hasShownPreSleepCueSinceInteraction = false
+                if pettingCount.isMultiple(of: 3) && pendingIntent == nil && !reduceMotion() {
+                    startLeisure(.knead, now: now)
+                } else {
+                    finishAction(now: now)
+                }
             }
 
         case .nuzzle(let index):
@@ -1048,6 +1368,20 @@ public final class PetBehaviorCoordinator {
             guard frameRemainingTime <= 1e-6 else { return }
             leisure.advanceFrame()
             if leisure.isFinished {
+                if pendingIntent == nil && !leisure.returningEarly && !reduceMotion() {
+                    switch leisure.kind {
+                    case .knead:
+                        if !usesSpriteSheets {
+                            restingPosture = .loafed
+                        }
+                        startLeisure(.loaf, now: now)
+                        return
+                    case .rest, .sideRestLeft, .sideRestRight:
+                        startLeisure(leisure.kind == .sideRestRight ? .stretchRight : .stretch, now: now)
+                        return
+                    default: break
+                    }
+                }
                 finishAction(now: now)
             } else {
                 activeAction = .leisure(leisure)
@@ -1093,6 +1427,24 @@ public final class PetBehaviorCoordinator {
             return
         }
 
+        if restingPosture == .loafed {
+            let needsSeatedForPrompt = (!invitationUnavailable && relationship.canInviteToday && now >= invitationDue && now >= feedbackUntil)
+                || (manifest.isActionValid(.feeding) && manifest.feeding != nil && relationship.canPromptFeeding(visibleFor: now - visibleSince))
+            if needsSeatedForPrompt {
+                startLoafRise(now: now)
+                return
+            }
+            if now >= nextIdleAt {
+                if loafRestCyclesRemaining > 0 {
+                    loafRestCyclesRemaining -= 1
+                    nextIdleAt = now + idleDelay()
+                } else {
+                    startLoafRise(now: now)
+                }
+            }
+            return
+        }
+
         if !invitationUnavailable && relationship.canInviteToday && now >= invitationDue && now >= feedbackUntil {
             startInvitation(now: now)
         } else if now >= nextNuzzleAt && relationship.snapshot().stage != .initial {
@@ -1100,64 +1452,188 @@ public final class PetBehaviorCoordinator {
         } else if manifest.isActionValid(.feeding),
                   manifest.feeding != nil,
                   relationship.recordFeedingPrompt(visibleFor: now - visibleSince) {
-            if let fSpec = manifest.feeding, atlasManager.acquire(fSpec.sheet) != nil {
+            if let fSpec = manifest.feeding, artworkAvailable(fSpec.sheet) {
                 startExpecting(now: now)
             }
         } else if now >= nextIdleAt {
-            if unattendedTime >= nextRestAt && !reduceMotion() && now >= feedbackUntil,
+            let sinceCare = now - lastCareCompletedAt
+            if sinceCare >= 55 && unattendedTime >= nextRestAt && !reduceMotion() && now >= feedbackUntil,
                manifest.isActionValid(.leisureRest),
                let track = manifest.leisure[LeisureAction.Kind.rest.rawValue],
-               atlasManager.acquire(track.sheet) != nil {
+               artworkAvailable(track.sheet) {
+                hasShownPreSleepCueSinceInteraction = true
                 startLeisure(.rest, now: now)
                 nextRestAt = unattendedTime + 300
-            } else if unattendedTime >= nextDrowsyAt && !reduceMotion() && now >= feedbackUntil,
+            } else if sinceCare >= 55 && unattendedTime >= nextDrowsyAt && !reduceMotion() && now >= feedbackUntil,
                       manifest.isActionValid(.leisureDrowsy),
                       let track = manifest.leisure[LeisureAction.Kind.drowsy.rawValue],
-                      atlasManager.acquire(track.sheet) != nil {
+                      artworkAvailable(track.sheet) {
+                hasShownPreSleepCueSinceInteraction = true
                 startLeisure(.drowsy, now: now)
                 nextDrowsyAt = unattendedTime + 180
             } else {
-                dispatchNextIdleRotation(now: now)
+                dispatchContextualCompanionship(now: now)
             }
         }
     }
 
-    private func dispatchNextIdleRotation(now: TimeInterval) {
-        switch nextIdleAction {
-        case 0, 3, 6, 10:
+    private func dispatchContextualCompanionship(now: TimeInterval) {
+        companionshipStep &+= 1
+        let sinceCare = now - lastCareCompletedAt
+
+        let rawPool: [(AutonomousChoice, Int)]
+        let contextOffset: Double
+
+        if sinceCare < 55.0 && recentCareContext != .none {
+            // High arousal right after care/play: zero abrupt deep sleep or yawning; favor calm breathing, scanning, or post-care self-grooming/kneading.
+            switch recentCareContext {
+            case .wandPlay:
+                contextOffset = 0.13
+                rawPool = [
+                    (.staySeatedQuietly, 34),
+                    (.glanceOrLookDown, 20),
+                    (.scratchEar, 22),
+                    (.tailSway, 14),
+                    (.groomPaw, 10)
+                ]
+            case .petting, .invitation:
+                contextOffset = 0.29
+                rawPool = [
+                    (.staySeatedQuietly, 36),
+                    (.kneadIntoLoaf, 28),
+                    (.tailSway, 16),
+                    (.quietPresenceA, 12),
+                    (.glanceOrLookDown, 8)
+                ]
+            case .meal:
+                contextOffset = 0.47
+                rawPool = [
+                    (.staySeatedQuietly, 40),
+                    (.settleLoaf, 24),
+                    (.groomPaw, 16),
+                    (.lickWash, 10),
+                    (.quietPresenceB, 10)
+                ]
+            case .none:
+                contextOffset = 0.0
+                rawPool = [(.staySeatedQuietly, 100)]
+            }
+        } else if unattendedTime < 85.0 {
+            // Calm daytime companionship: peaceful seated/loafed presence is the dominant norm; zero abrupt lateral deep sleep.
+            contextOffset = 0.07
+            rawPool = [
+                (.staySeatedQuietly, 30),
+                (.settleLoaf, 20),
+                (.glanceOrLookDown, 12),
+                (.tailSway, 10),
+                (.quietPresenceA, 8),
+                (.kneadIntoLoaf, 8),
+                (.groomPaw, 6),
+                (.scratchEar, 6)
+            ]
+        } else if unattendedTime < 155.0 {
+            // Progressive wind-down: pre-sleep cues (yawn / loaf / drowsy) precede lateral sleep.
+            contextOffset = 0.37
+            if !hasShownPreSleepCueSinceInteraction && unattendedTime < 125.0 {
+                rawPool = [
+                    (.staySeatedQuietly, 30),
+                    (.singleYawn, 26),
+                    (.settleLoaf, 22),
+                    (.quietPresenceB, 12),
+                    (.postureShift, 10)
+                ]
+            } else {
+                rawPool = [
+                    (.staySeatedQuietly, 26),
+                    (.lateralSleep, 22),
+                    (.settleLoaf, 14),
+                    (.seatedStretch, 16),
+                    (.scratchEar, 12),
+                    (.singleYawn, 10)
+                ]
+            }
+        } else {
+            // Long undisturbed rest: peaceful seated/loafed breathing alternates naturally with naps, stretches & occasional ear-scratch.
+            contextOffset = 0.61
+            rawPool = [
+                (.staySeatedQuietly, 26),
+                (.lateralSleep, 22),
+                (.settleLoaf, 14),
+                (.seatedStretch, 16),
+                (.scratchEar, 12),
+                (.singleYawn, 10)
+            ]
+        }
+
+        let filtered = rawPool.filter { choice, _ in
+            choice == .staySeatedQuietly || choice != lastAutonomousChoice
+        }
+        let pool = filtered.isEmpty ? rawPool : filtered
+        let totalWeight = max(1, pool.reduce(0) { $0 + $1.1 })
+        let u = (Double(companionshipStep) * 0.6180339887498949 + contextOffset).truncatingRemainder(dividingBy: 1.0)
+        let targetTicket = min(totalWeight - 1, Int(u * Double(totalWeight)))
+
+        var chosen = pool[0].0
+        var acc = 0
+        for (candidate, weight) in pool {
+            acc += weight
+            if targetTicket < acc {
+                chosen = candidate
+                break
+            }
+        }
+
+        lastAutonomousChoice = chosen
+        switch chosen {
+        case .staySeatedQuietly:
+            nextIdleAt = now + idleDelay()
+        case .quietPresenceA:
             startQuiet(.a, now: now)
-        case 2, 8:
+        case .quietPresenceB:
             startQuiet(.b, now: now)
-        case 1, 5, 12:
+        case .glanceOrLookDown:
             if nextGlanceIsDown {
                 startLeisure(.lookDown, now: now)
             } else {
                 startIdleGlance(now: now)
             }
             nextGlanceIsDown.toggle()
-        case 4, 13:
+        case .tailSway:
             startLeisure(.tail, now: now)
-        case 7:
-            startLeisure(.groom, now: now)
-        case 9:
+        case .postureShift:
             startLeisure(.shift, now: now)
-        case 11:
-            startLeisure(.yawn, now: now)
-        case 14:
+        case .groomPaw:
+            startLeisure(.groom, now: now)
+        case .lickWash:
             startLick(now: now)
-        default:
+        case .scratchEar:
+            startLeisure(.scratchEar, now: now)
+        case .kneadIntoLoaf:
+            hasShownPreSleepCueSinceInteraction = true
+            startLeisure(.knead, now: now)
+        case .settleLoaf:
+            hasShownPreSleepCueSinceInteraction = true
+            startLeisure(.loaf, now: now)
+        case .singleYawn:
+            hasShownPreSleepCueSinceInteraction = true
+            startLeisure(.yawn, now: now)
+        case .seatedStretch:
             startLeisure(.stretch, now: now)
+        case .lateralSleep:
+            hasShownPreSleepCueSinceInteraction = true
+            startLeisure(nextSideRestFacesLeft ? .sideRestLeft : .sideRestRight, now: now)
+            nextSideRestFacesLeft.toggle()
         }
-        nextIdleAction = (nextIdleAction + 1) % 16
     }
 
     private func updateBreathing(dt: TimeInterval) {
+        guard restingPosture == .seated else { return }
         guard case .idle(let frameIndex, false, let currentBreath) = activeAction else { return }
         guard pendingIntent == nil,
               !reduceMotion(),
               let quietSpec = manifest.quiet,
               manifest.isActionValid(.quiet),
-              atlasManager.acquire(quietSpec.sheet) != nil,
+              artworkAvailable(quietSpec.sheet),
               !quietSpec.breathingFrames.isEmpty else {
             if currentBreath != nil {
                 activeAction = .idle(frameIndex: frameIndex, playing: false, breathingFrame: nil)
@@ -1182,11 +1658,44 @@ public final class PetBehaviorCoordinator {
 
     // MARK: - Active Sheet Pinning
 
+    /// The Rive file embeds its own drawings. Only the sprite renderer needs to decode PNG atlases.
+    private func artworkAvailable(_ sheet: SheetID) -> Bool {
+        usesSpriteSheets ? atlasManager.isAvailable(sheet) : manifest.sheetSpec(for: sheet) != nil
+    }
+
+    public func setUsesSpriteSheets(_ required: Bool) {
+        guard required != usesSpriteSheets else { return }
+        usesSpriteSheets = required
+        if required {
+            atlasManager.preloadResidentSheets()
+            let sheets = activeSpriteSheets()
+            if !sheets.allSatisfy(atlasManager.isAvailable) {
+                restingPosture = .seated
+                loafRestCyclesRemaining = 0
+                finishAction(now: monotonicClock.now())
+            }
+            syncActiveSheets()
+        } else {
+            atlasManager.setActiveSheets([])
+            _ = atlasManager.evictAllNonActiveOnDemand()
+        }
+    }
+
     private func syncActiveSheets() {
+        if usesSpriteSheets { atlasManager.setActiveSheets(activeSpriteSheets()) }
+    }
+
+    private func activeSpriteSheets() -> Set<SheetID> {
         var active: Set<SheetID> = []
         switch activeAction {
         case .idle, .breathReturn, .bounce, .quiet:
-            break
+            if restingPosture == .loafed, let restTrack = manifest.leisure[LeisureAction.Kind.rest.rawValue] {
+                active.insert(restTrack.sheet)
+            }
+        case .loafTransition, .loafPetted, .sleepPetted:
+            if let restTrack = manifest.leisure[LeisureAction.Kind.rest.rawValue] {
+                active.insert(restTrack.sheet)
+            }
         case .leisure(let l):
             active.insert(l.sheet)
         case .expecting:
@@ -1210,7 +1719,7 @@ public final class PetBehaviorCoordinator {
                 active.insert(s.gazeSheet)
             }
         }
-        atlasManager.setActiveSheets(active)
+        return active
     }
 
     // MARK: - Care & Feedback
@@ -1295,6 +1804,10 @@ public final class PetBehaviorCoordinator {
         }
 
         let action: SemanticPetAction
+        var posture = restingPosture
+        var mealPhase: FeedingVisualPhase = .none
+        var wandPhase: WandVisualPhase = .none
+        var invitePhase: InvitationVisualPhase = .none
         var foodLevel: Double = 100
         var isWandGrabbing = false
         var wandLookX: Double? = nil
@@ -1302,8 +1815,18 @@ public final class PetBehaviorCoordinator {
 
         switch activeAction {
         case .idle, .breathReturn, .bounce, .quiet:
-            action = .idle
+            action = restingPosture == .loafed ? .loaf : .idle
+        case .loafTransition(let target, _):
+            posture = target
+            action = target == .loafed ? .loaf : .idle
+        case .loafPetted:
+            posture = .loafed
+            action = .petted
+        case .sleepPetted(let sleepPosture, _):
+            posture = sleepPosture
+            action = .petted
         case .petted:
+            posture = .seated
             action = .petted
         case .nuzzle:
             action = .nuzzle
@@ -1320,16 +1843,54 @@ public final class PetBehaviorCoordinator {
                     let consumed = Double(portions[clampedIndex])
                     let total = Double(max(1, spec.bites))
                     foodLevel = max(0, min(100, (1.0 - consumed / total) * 100.0))
+
+                    let dipLeadTicks = min(14, max(4, spec.cycleCount / 5))
+                    let firstDipStart = max(1, spec.entryCount - dipLeadTicks)
+                    let regularBitesEnd = spec.entryCount + max(0, spec.bites - 1) * spec.cycleCount
+                    let allBitesEnd = regularBitesEnd + spec.lastBiteCount
+                    let leaveBowlStart = max(allBitesEnd, portions.count - 42)
+
+                    if clampedIndex < firstDipStart {
+                        mealPhase = .approachingAndSniffing
+                        posture = .standing
+                    } else if clampedIndex < spec.entryCount {
+                        mealPhase = .dippingToPickUp
+                        posture = .standing
+                    } else if clampedIndex < regularBitesEnd {
+                        let biteOffset = (clampedIndex - spec.entryCount) % max(1, spec.cycleCount)
+                        let nextDipOffset = max(spec.consumedPhase + 1, spec.cycleCount - dipLeadTicks)
+                        if biteOffset < spec.consumedPhase || biteOffset >= nextDipOffset {
+                            mealPhase = .dippingToPickUp
+                        } else {
+                            mealPhase = .liftingAndChewing
+                        }
+                        posture = .standing
+                    } else if clampedIndex < allBitesEnd {
+                        let lastOffset = clampedIndex - regularBitesEnd
+                        mealPhase = lastOffset < spec.consumedPhase ? .dippingToPickUp : .finishingLastChew
+                        posture = .standing
+                    } else if clampedIndex < leaveBowlStart {
+                        mealPhase = .finishingLastChew
+                        posture = .standing
+                    } else {
+                        mealPhase = .leavingBowl
+                        posture = .seated
+                    }
                 }
             }
-        case .invitation:
+        case .invitation(let inv):
             action = .invitation
+            invitePhase = inv.visualPhase
         case .wand(let wand, _):
-            action = .play
-            isWandGrabbing = wand.phase == .grabbing
+            action = wand.visualAction
+            wandPhase = wand.wandVisualPhase
+            if wandPhase != .none || action == .stalk || action == .missedPounce {
+                posture = .crouched
+            }
+            isWandGrabbing = wand.phase == .grabbing || wand.phase == .satisfied || wand.pawExtension > 0
             let area = wand.area
             if area.width > 0, area.height > 0 {
-                let pt = wand.displayTarget
+                let pt = wand.lookTarget
                 let nx = ((pt.x - area.minX) / area.width) * 200.0 - 100.0
                 // AppKit Y increases upward; Rive lookY is -100 (up) to +100 (down).
                 let ny = (1.0 - (pt.y - area.minY) / area.height) * 200.0 - 100.0
@@ -1343,14 +1904,25 @@ public final class PetBehaviorCoordinator {
             case .shift: action = .shift
             case .yawn: action = .yawn
             case .stretch: action = .stretch
+            case .stretchRight: action = .stretchRight
             case .groom: action = .groom
             case .rest: action = .rest
             case .drowsy: action = .drowsy
+            case .loaf: action = .loaf
+            case .washFace: action = .washFace
+            case .scratchEar: action = .scratchEar
+            case .knead: action = .knead
+            case .sideRestLeft: action = .sideRestLeft
+            case .sideRestRight: action = .sideRestRight
             }
         }
 
         return PetAnimationState(
             action: action,
+            posture: posture,
+            mealPhase: mealPhase,
+            wandPhase: wandPhase,
+            invitePhase: invitePhase,
             mood: mood,
             foodLevel: foodLevel,
             isHovering: isHovering,
@@ -1396,7 +1968,7 @@ public final class PetBehaviorCoordinator {
             return RenderCommand(
                 sheet: inv.spec.sheet,
                 poseIndex: inv.currentPose,
-                canvasStyle: .invitation,
+                canvasStyle: usesSpriteSheets ? .invitation : .standard,
                 acceptsInvitationResponse: acceptsInvitationResponse
             )
 
@@ -1445,6 +2017,29 @@ public final class PetBehaviorCoordinator {
         case .leisure(let leisure):
             return RenderCommand(sheet: leisure.sheet, poseIndex: leisure.currentPose)
 
+        case .loafTransition(let target, let remaining):
+            if let track = manifest.leisure[LeisureAction.Kind.rest.rawValue], !track.frames.isEmpty {
+                let mid = min(track.earlyReturnMaxIndex ?? (track.frames.count / 2), track.frames.count - 1)
+                if target == .loafed {
+                    let p = max(0, min(1, 1.0 - remaining / max(0.01, Self.loafLoweringDuration)))
+                    let idx = min(mid, Int((p * Double(mid)).rounded()))
+                    return RenderCommand(sheet: track.sheet, poseIndex: track.frames[idx])
+                } else {
+                    let p = max(0, min(1, 1.0 - remaining / max(0.01, Self.loafRiseDuration)))
+                    let span = max(0, track.frames.count - 1 - mid)
+                    let idx = min(track.frames.count - 1, mid + Int((p * Double(span)).rounded()))
+                    return RenderCommand(sheet: track.sheet, poseIndex: track.frames[idx])
+                }
+            }
+            return RenderCommand(sheet: .idle, poseIndex: 0)
+
+        case .loafPetted, .sleepPetted:
+            if let track = manifest.leisure[LeisureAction.Kind.rest.rawValue], !track.frames.isEmpty {
+                let mid = min(track.earlyReturnMaxIndex ?? (track.frames.count / 2), track.frames.count - 1)
+                return RenderCommand(sheet: track.sheet, poseIndex: track.frames[mid])
+            }
+            return RenderCommand(sheet: .idle, poseIndex: 0)
+
         case .quiet(let variant, let index):
             if let spec = manifest.quiet {
                 let frames = variant == .a ? spec.quietAFrames : spec.quietBFrames
@@ -1461,13 +2056,27 @@ public final class PetBehaviorCoordinator {
             return RenderCommand(sheet: .idle, poseIndex: 0)
 
         case .bounce(let until):
+            let duration: TimeInterval = restingPosture == .loafed ? 0.55 : 0.7
+            let amp: Double = restingPosture == .loafed ? 2.5 : 6.0
             let remaining = until - now
-            let offset: CGFloat = (remaining > 0 && remaining < 0.7)
-                ? CGFloat(6 * sin(.pi * remaining / 0.7))
+            let offset: CGFloat = (remaining > 0 && remaining < duration)
+                ? CGFloat(amp * sin(.pi * remaining / duration))
                 : 0
+            if restingPosture == .loafed,
+               let track = manifest.leisure[LeisureAction.Kind.rest.rawValue],
+               !track.frames.isEmpty {
+                let mid = min(track.earlyReturnMaxIndex ?? (track.frames.count / 2), track.frames.count - 1)
+                return RenderCommand(sheet: track.sheet, poseIndex: track.frames[mid], bounceOffset: offset)
+            }
             return RenderCommand(sheet: .idle, poseIndex: 0, bounceOffset: offset)
 
         case .idle(let frameIndex, let playing, let breathingFrame):
+            if restingPosture == .loafed,
+               let track = manifest.leisure[LeisureAction.Kind.rest.rawValue],
+               !track.frames.isEmpty {
+                let mid = min(track.earlyReturnMaxIndex ?? (track.frames.count / 2), track.frames.count - 1)
+                return RenderCommand(sheet: track.sheet, poseIndex: track.frames[mid])
+            }
             if !playing, let breath = breathingFrame,
                let spec = manifest.quiet, breath >= 0, breath < spec.breathingFrames.count {
                 return RenderCommand(sheet: spec.sheet, poseIndex: spec.breathingFrames[breath])
@@ -1541,9 +2150,13 @@ public final class PetBehaviorCoordinator {
 
         // Active action pacing
         switch activeAction {
+        case .wand(let wand, _) where !usesSpriteSheets && !reduceMotion() &&
+            (wand.phase == .grabbing || wand.phase == .returning):
+            // The feather and reaching paw share a continuous trajectory in the Rive view.
+            nextDelay = min(nextDelay, 1.0 / 60.0)
         case .wand, .invitation, .bounce, .breathReturn:
             consider(tickPeriod)
-        case .idle(_, true, _), .quiet, .leisure, .expecting, .feeding, .petted, .nuzzle, .lick:
+        case .idle(_, true, _), .quiet, .leisure, .loafTransition, .loafPetted, .sleepPetted, .expecting, .feeding, .petted, .nuzzle, .lick:
             consider(frameRemainingTime)
         case .idle(_, false, let breathingFrame):
             if breathingFrame != nil {

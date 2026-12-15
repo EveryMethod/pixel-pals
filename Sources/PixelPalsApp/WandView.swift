@@ -23,13 +23,25 @@ final class WandView: NSView {
             }
         }
         let p = action.displayTarget
-        if !action.succeeded {
-            let line = NSBezierPath()
-            line.move(to: NSPoint(x: 172, y: 138))
-            line.line(to: p)
-            NSColor.systemBrown.withAlphaComponent(0.8 * action.toyOpacity).setStroke()
-            line.lineWidth = 1.5
-            line.stroke()
+        // Keep a continuous physical fishing line during play, capture, satisfaction, and fade-out release!
+        let line = NSBezierPath()
+        line.move(to: NSPoint(x: 172, y: 138))
+        line.line(to: NSPoint(x: p.x, y: p.y + 8))
+        NSColor.systemBrown.withAlphaComponent(0.8 * action.toyOpacity).setStroke()
+        line.lineWidth = 1.5
+        line.stroke()
+
+        // When the cat's forepaw pins the feather (contact through satisfaction), occlude the upper/inner half
+        // of the feather underneath the paw pad so the feather never floats on top like a sticker!
+        let isPinnedUnderPaw = action.succeeded || action.pawExtension >= 0.85
+        NSGraphicsContext.saveGraphicsState()
+        if isPinnedUnderPaw {
+            let clip = NSBezierPath()
+            clip.windingRule = .evenOdd
+            clip.appendRect(bounds)
+            let pawShift: CGFloat = action.side < 0 ? 3.0 : -3.0
+            clip.appendOval(in: NSRect(x: p.x + pawShift - 8.5, y: p.y - 1.0, width: 17.0, height: 13.0))
+            clip.addClip()
         }
         NSColor.systemTeal.withAlphaComponent(action.toyOpacity).setFill()
         NSBezierPath(ovalIn: NSRect(x: p.x - 7, y: p.y - 10, width: 14, height: 20)).fill()
@@ -38,6 +50,7 @@ final class WandView: NSView {
         quill.move(to: NSPoint(x: p.x, y: p.y - 8))
         quill.line(to: NSPoint(x: p.x, y: p.y + 8))
         quill.stroke()
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     override func mouseDown(with event: NSEvent) {
