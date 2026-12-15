@@ -194,13 +194,15 @@ public final class PetRelationship {
         return true
     }
 
-    public func recordFeedingPrompt(visibleFor seconds: TimeInterval) -> Bool {
+    public func canPromptFeeding(visibleFor seconds: TimeInterval) -> Bool {
         guard seconds >= 600, feedingPromptsEnabled, snapshot().canFeed else { return false }
         let date = now()
-        guard state.lastPromptAt.map({ calendar.compare(date, to: $0, toGranularity: .day) == .orderedDescending }) ?? true else {
-            return false
-        }
-        state.lastPromptAt = date
+        return state.lastPromptAt.map { calendar.compare(date, to: $0, toGranularity: .day) == .orderedDescending } ?? true
+    }
+
+    public func recordFeedingPrompt(visibleFor seconds: TimeInterval) -> Bool {
+        guard canPromptFeeding(visibleFor: seconds) else { return false }
+        state.lastPromptAt = now()
         persist()
         return true
     }

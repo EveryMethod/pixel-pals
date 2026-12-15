@@ -44,10 +44,22 @@ struct WandActionTests {
         #expect(wand.phase == .grabbing)
         #expect(wand.side == -1)
 
-        // Finish grabbing -> satisfied -> returning -> finished
-        wand.advance(1.0)
+        // The feather stays put during the reach, then travels with the fully extended paw.
+        let contact = wand.target
+        wand.advance(0.20)
+        #expect(wand.pawExtension > 0 && wand.pawExtension < 1)
+        #expect(wand.displayTarget == contact)
+        wand.advance(0.30)
+        #expect(wand.pawExtension == 1)
+        #expect(wand.displayTarget != contact)
+        wand.advance(0.50)
         #expect(wand.succeeded)
         #expect(wand.phase == .satisfied)
+        #expect(wand.pawExtension == 1)
+        wand.cancel()
+        #expect(wand.pawExtension == 1)
+        wand.advance(0.1)
+        #expect(wand.pawExtension > 0 && wand.pawExtension < 1)
         wand.advance(3.0)
         #expect(wand.isFinished)
     }

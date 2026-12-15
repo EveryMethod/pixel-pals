@@ -39,6 +39,24 @@ public struct InvitationAction: Equatable {
         !responded && (phase == .preparing || phase == .inviting)
     }
 
+    public var visualPhase: InvitationVisualPhase {
+        switch phase {
+        case .preparing:
+            return .preparing
+        case .inviting:
+            return .inviting
+        case .finishing:
+            if responded {
+                return finishIndex >= max(0, spec.frames.count - 8) ? .retracting : .responded
+            }
+            return .retracting
+        case .returningEarly:
+            return .retracting
+        case .finished:
+            return .none
+        }
+    }
+
     public var frame: Int {
         switch phase {
         case .preparing:

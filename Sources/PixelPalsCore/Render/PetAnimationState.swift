@@ -11,6 +11,11 @@ public enum RiveContract {
 
     public enum Input {
         public static let action = "action"
+        public static let posture = "posture"
+        public static let mealPhase = "mealPhase"
+        public static let wandPhase = "wandPhase"
+        public static let invitePhase = "invitePhase"
+        public static let earDirection = "earDirection"
         public static let lookX = "lookX"
         public static let lookY = "lookY"
         public static let mood = "mood"
@@ -41,12 +46,66 @@ public enum SemanticPetAction: Int, Equatable, CaseIterable, Sendable {
     case tail = 13
     case lookDown = 14
     case shift = 15
+    case loaf = 16
+    case washFace = 17
+    case scratchEar = 18
+    case knead = 19
+    case stalk = 20
+    case missedPounce = 21
+    case sideRestLeft = 22
+    case sideRestRight = 23
+    case stretchRight = 24
+}
+
+/// Physical weight-bearing resting posture maintained explicitly by `PetBehaviorCoordinator`.
+public enum RestingPosture: Int, Equatable, CaseIterable, Sendable {
+    case seated = 0
+    case standing = 1
+    case loafed = 2
+    case sideRestLeft = 3
+    case sideRestRight = 4
+    case crouched = 5
+    case curled = 6
+}
+
+/// Causal sub-phase of a coordinated meal (`SemanticPetAction.feeding`), locking visual head dip/pickup/chew/exit
+/// 1-to-1 to `foodLevel` kibble deductions and guaranteeing zero empty-bowl head-burying.
+public enum FeedingVisualPhase: Int, Equatable, CaseIterable, Sendable {
+    case none = 0
+    case approachingAndSniffing = 1
+    case dippingToPickUp = 2
+    case liftingAndChewing = 3
+    case finishingLastChew = 4
+    case leavingBowl = 5
+}
+
+/// Physical hunting phase during interactive wand play (`SemanticPetAction.play` / `.stalk` / `.missedPounce`).
+public enum WandVisualPhase: Int, Equatable, CaseIterable, Sendable {
+    case none = 0
+    case probing = 1
+    case crouching = 2
+    case pouncing = 3
+    case satisfied = 4
+    case releasing = 5
+}
+
+/// Four-stage trusted companionship invitation phase (`SemanticPetAction.invitation`).
+public enum InvitationVisualPhase: Int, Equatable, CaseIterable, Sendable {
+    case none = 0
+    case preparing = 1
+    case inviting = 2
+    case responded = 3
+    case retracting = 4
 }
 
 /// Renderer-agnostic semantic animation state emitted by `PetBehaviorCoordinator`.
 /// Drives Rive State Machine inputs continuously at 60/120fps without frame-index coupling.
 public struct PetAnimationState: Equatable, Sendable {
     public let action: SemanticPetAction
+    public let posture: RestingPosture
+    public let mealPhase: FeedingVisualPhase
+    public let wandPhase: WandVisualPhase
+    public let invitePhase: InvitationVisualPhase
     public let mood: Double
     public let foodLevel: Double
     public let isHovering: Bool
@@ -61,6 +120,10 @@ public struct PetAnimationState: Equatable, Sendable {
 
     public init(
         action: SemanticPetAction = .idle,
+        posture: RestingPosture = .seated,
+        mealPhase: FeedingVisualPhase = .none,
+        wandPhase: WandVisualPhase = .none,
+        invitePhase: InvitationVisualPhase = .none,
         mood: Double = 35,
         foodLevel: Double = 100,
         isHovering: Bool = false,
@@ -72,6 +135,10 @@ public struct PetAnimationState: Equatable, Sendable {
         petStrokeCount: Int = 0
     ) {
         self.action = action
+        self.posture = posture
+        self.mealPhase = mealPhase
+        self.wandPhase = wandPhase
+        self.invitePhase = invitePhase
         self.mood = mood
         self.foodLevel = foodLevel
         self.isHovering = isHovering

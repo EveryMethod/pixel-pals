@@ -21,7 +21,10 @@ struct ManifestAndAtlasStoreTests {
         let feeding = try #require(manifest.feeding)
         #expect(feeding.feedingFrames.first == 0)
         #expect(feeding.feedingFrames.last == feeding.coreLast)
-        #expect(feeding.feedingPortions.count == feeding.feedingFrames.count)
+        let portions = feeding.feedingPortions
+        #expect(portions.count == feeding.feedingFrames.count)
+        #expect(portions.last == feeding.bites)
+        #expect(zip(portions, portions.dropFirst()).allSatisfy { $0 <= $1 })
         #expect(feeding.expectingFrames.first == 0)
         #expect(feeding.expectingFrames.last == 0)
 

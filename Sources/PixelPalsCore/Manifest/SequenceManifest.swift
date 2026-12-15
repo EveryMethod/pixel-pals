@@ -173,7 +173,7 @@ public struct FeedingSequenceSpec: Codable, Equatable {
                 let count = bite == bites - 1 ? lastBiteCount : cycleCount
                 return (0..<count).map { $0 < consumedPhase ? bite : bite + 1 }
             }
-            + Array(repeating: 0, count: coreLast - recoveryStart + 1)
+            + Array(repeating: bites, count: coreLast - recoveryStart + 1)
     }
 
     public var expectingFrames: [Int] {
